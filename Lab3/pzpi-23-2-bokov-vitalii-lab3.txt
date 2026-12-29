@@ -1,0 +1,282 @@
+МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ
+     ХАРКІВСЬКИЙ НАЦІОНАЛЬНИЙ УНІВЕРСИТЕТ РАДІОЕЛЕКТРОНІКИ
+
+     Кафедра програмної інженерії
+
+     ЗВІТ
+     з лабораторної роботи № 3
+     з дисципліни «Технології DevOps»
+     на тему: «Створення власного Docker-образу з вебсервером Apache2 на базі Alpine»
+
+     Виконав: ст. гр. ПЗПІ-23-2 Боков Віталій
+     Перевірив: ст. викладач кафедри ПІ Сокорчук Ігор Петрович
+
+     Харків 2026
+
+1 ІСТОРІЯ ЗМІН
+
+     Зміни у звіті наведено у табл. 1.1.
+     Таблиця 1.1 – Історія змін звіту
+№ | Дата | Версія звіту | Опис змін та виправлень
+1 | 12.12.2026 | 1 | Створено розділ «Завдання»; Створено розділ «Теоретичні відомості»; Створено розділ «Опис виконаної роботи»; Створено розділ «Відповіді на контрольні запитання»; Створено розділ «Висновки»; Створено додатки А, Б та В
+2 | 29.12.2026 | 2 | Виправлено номер групи; Повторно зібрано образ і оновлено результати розділу 4; Оновлено додаток А
+
+2 ЗАВДАННЯ
+
+     Мета роботи – оволодіти практичними навичками контейнеризації застосунків за допомогою Docker: складати оптимальні Dockerfile, збирати мінімізовані образи на основі Alpine Linux, налаштовувати вебсервер Apache2 (httpd), керувати прокиданням портів і змонтованими томами для збереження даних.
+     Відповідно до методичних вказівок необхідно:
+     – створити каталог проєкту ~/devops-lab3-docker з підкаталогом public_html, сторінкою index.html (ПІБ студента, група, статус вебсервера) та власною сторінкою помилки 404.html;
+     – написати Dockerfile на основі Alpine: встановлення apache2 через apk add --no-cache, каталог /run/apache2, копіювання сайту в /var/www/localhost/htdocs/, змінна SERVER_NAME, EXPOSE 80, запуск httpd -D FOREGROUND;
+     – зібрати образ my-apache-alpine:v1, порівняти його розмір з офіційним образом httpd, запустити контейнер з прокиданням порту 8080 → 80, перевірити сайт у браузері та логи контейнера;
+     – запустити другий контейнер з bind mount каталогу логів, переконатися в появі access.log і error.log на хості, виконати docker exec і ps aux у контейнері, зупинити й видалити контейнери;
+     – оформити звіт і підготувати відеозапис презентації роботи.
+
+3 ТЕОРЕТИЧНІ ВІДОМОСТІ
+
+     Контейнер – ізольований набір процесів, що використовує ядро хоста, але має власні простори імен (PID, мережа, точки монтування) й обмеження cgroups. На відміну від віртуальної машини, контейнер не запускає окреме ядро, тому стартує за частки секунди і має мінімальні накладні витрати [1, 2].
+     Alpine Linux – мінімалістичний дистрибутив на основі бібліотеки musl libc і набору утиліт BusyBox; базовий образ має розмір кілька мегабайтів, пакети встановлюються менеджером apk. Малий розмір означає швидше завантаження образів, меншу поверхню атаки й менше вразливих пакетів, тому Alpine широко використовують для виробничих образів [5].
+     Dockerfile – текстовий опис збирання образу. Інструкція FROM задає базовий образ, RUN виконує команди під час збирання, COPY/ADD копіюють файли, ENV задає змінні оточення, EXPOSE документує порт, CMD/ENTRYPOINT визначають головний процес контейнера. Кожна інструкція, що змінює файлову систему, створює новий шар лише для читання; шари кешуються та спільно використовуються образами [4].
+
+4 ОПИС ВИКОНАНОЇ РОБОТИ
+
+     Роботу виконано в Docker Engine, встановленому з пакета docker.io у ВМ Debian 12 (QEMU, хост Windows 11), оскільки Docker Desktop на хості недоступний. Порти 8080 і 8081 ВМ проброшено на порти 8181 і 8182 хоста, тому сторінки, відкриті в браузері хоста, відповідають адресам http://localhost:8080 і http://localhost:8081 у ВМ. Версію Docker показано на рис. 4.1; повний журнал команд наведено в додатку В.
+
+Рисунок 4.1 – Результат перевірки версії Docker Engine
+
+     4.1 Підготовка структури проєкту та веб-контенту
+
+     Створено каталог ~/devops-lab3-docker з підкаталогом public_html. Сторінка index.html містить ПІБ студента, групу, базовий образ і статус вебсервера; 404.html – власна сторінка помилки з посиланням на головну. Структуру проєкту та вміст index.html показано на рис. 4.2, повні тексти файлів – у додатку Б.
+
+Рисунок 4.2 – Результат перегляду структури проєкту та файлу index.html
+
+     4.2 Написання та оптимізація Dockerfile
+
+     Dockerfile складено за специфікацією методички з кількома доповненнями (лістинг 4.1):
+     – базовий образ зафіксовано на стабільній версії alpine:3.22, щоб збирання було відтворюваним;
+     – встановлення apache2, створення /run/apache2, задання ServerName зі змінної SERVER_NAME, підключення ErrorDocument 404 /404.html та очищення кешу виконано в одній інструкції RUN, тобто в одному шарі;
+     – із каталогу документів видалено типовий index.html пакета, щоб у образі був лише власний сайт;
+     – CMD записано у форматі exec, тому httpd стає процесом з PID 1 і коректно отримує сигнали docker stop.
+     Лістинг 4.1 – Файл Dockerfile
+# Власний образ вебсервера Apache2 (httpd) на базі Alpine Linux
+FROM alpine:3.22
+
+LABEL maintainer="Bokov Vitalii (NURE)" \
+      description="Apache2 static web server on Alpine Linux, DevOps lab 3"
+
+ENV SERVER_NAME=localhost \
+    APACHE_DOCROOT=/var/www/localhost/htdocs
+
+# Встановлення Apache, створення каталогу для PID-файлу та налаштування в одному шарі.
+# --no-cache не зберігає індекс apk в образі; rm прибирає залишки кешу, якщо вони є.
+RUN apk add --no-cache apache2 && \
+    mkdir -p /run/apache2 && \
+    sed -i "s/^#ServerName .*/ServerName ${SERVER_NAME}/" /etc/apache2/httpd.conf && \
+    echo "ErrorDocument 404 /404.html" >> /etc/apache2/httpd.conf && \
+    rm -rf /var/cache/apk/* ${APACHE_DOCROOT}/index.html
+
+# Копіювання статичного сайту
+COPY public_html/ /var/www/localhost/htdocs/
+
+EXPOSE 80
+
+# Apache в активному режимі: процес залишається PID 1 і контейнер не завершується
+CMD ["httpd", "-D", "FOREGROUND"]
+
+     4.3 Збірка, запуск та тестування Docker-контейнера
+
+     Образ зібрано командою docker build -t my-apache-alpine:v1 . (рис. 4.3). Docker завантажив базовий образ alpine:3.22, виконав RUN з установленням apache2 і залежностей (apr, pcre2, libuuid тощо), скопіював сайт і зафіксував метадані EXPOSE і CMD.
+
+Рисунок 4.3 – Результат збирання образу командою docker build
+
+     Для порівняння завантажено офіційний образ httpd:latest на базі Debian. За виводом docker images (рис. 4.4) власний образ займає 12,3 МБ, з яких 8,3 МБ – базовий Alpine, а httpd – 117,3 МБ, тобто приблизно в 10 разів більше. docker history показує, що основний приріст дає єдиний шар RUN, а шар COPY із сайтом займає кілька кілобайтів.
+
+Рисунок 4.4 – Результат порівняння розмірів образів та історії шарів
+
+     Контейнер web_server запущено у фоновому режимі з прокиданням порту 8080 хоста на порт 80 контейнера. docker ps показує стан Up і відображення 0.0.0.0:8080->80/tcp; curl повертає власну сторінку, а запит до неіснуючої адреси – код 404 (рис. 4.5).
+
+Рисунок 4.5 – Результат запуску контейнера web_server і перевірки через curl
+
+     Сторінка, відкрита в браузері Google Chrome (headless), показана на рис. 4.6; на рис. 4.7 – власна сторінка помилки 404, яку Apache віддав завдяки директиві ErrorDocument.
+
+Рисунок 4.6 – Сторінка index.html, яку віддає контейнер web_server
+
+Рисунок 4.7 – Власна сторінка помилки 404
+
+     Команда docker logs web_server виводить stdout і stderr головного процесу, але для цього контейнера вона повернула порожній результат (код 0, 0 рядків). Причина – конфігурація пакета apache2 в Alpine: директиви ErrorLog і CustomLog [3] спрямовують журнали у файли /var/log/apache2/error.log і access.log, а не в stdout/stderr. Це підтверджує docker exec із переглядом каталогу журналів, де видно обидва запити, зроблені перед цим через curl (рис. 4.8). Саме тому в наступному завданні журнали виносяться на хост через bind mount.
+
+Рисунок 4.8 – Результат виконання команди docker logs web_server
+
+     4.4 Робота з томами та моніторинг
+
+     Другий контейнер web_server_mounted запущено з bind mount каталогу $(pwd)/host_logs хоста у /var/log/apache2 контейнера та портом 8081. Після шести HTTP-запитів (п’ять до головної сторінки й один до неіснуючої) у каталозі host_logs на хості з’явилися access.log і error.log; журнал доступу містить усі запити з кодами 200 і 404, а журнал помилок – повідомлення про запуск сервера (рис. 4.9). Файли належать root, бо головний процес httpd у контейнері працює від root.
+
+Рисунок 4.9 – Результат перевірки вмісту змонтованого каталогу з логами
+
+     Інтерактивна сесія docker exec -it web_server sh відкрита з псевдотерміналом (команди ps aux і exit передано в сесію через утиліту script, бо роботу виконано через SSH без інтерактивного терміналу). У контейнері видно, що PID 1 – httpd -D FOREGROUND, кілька дочірніх процесів httpd від користувача apache та сама оболонка sh з ps (рис. 4.10).
+
+Рисунок 4.10 – Результат виконання команди docker exec у контейнері web_server
+
+     Контейнери зупинено та видалено командами docker stop і docker rm; docker ps -a порожній, а журнали в host_logs залишилися на хості після видалення контейнера (рис. 4.11).
+
+Рисунок 4.11 – Результат зупинки та видалення контейнерів
+
+5 ВІДПОВІДІ НА КОНТРОЛЬНІ ЗАПИТАННЯ
+
+     1. Чому використання Alpine Linux вважається кращою практикою (Best Practice) при збірці виробничих Docker-образів порівняно з Ubuntu або Debian?
+     Базовий образ Alpine має розмір кількох мегабайтів і містить мінімум пакетів, тому образ швидше завантажується, займає менше місця в реєстрі та на вузлах і має меншу поверхню атаки – менше пакетів, у яких сканери знаходять вразливості. У цій роботі образ на Alpine має 12,3 МБ проти 117,3 МБ в офіційного httpd. Слід враховувати, що Alpine використовує musl замість glibc, тож деякі бінарні залежності можуть потребувати перезбирання.
+     2. У чому полягає відмінність між інструкціями CMD та ENTRYPOINT у Dockerfile? Що відбудеться, якщо вказати обидві?
+     ENTRYPOINT задає виконуваний файл, який запускається завжди; аргументи docker run додаються до нього, а замінити його можна лише ключем --entrypoint. CMD задає команду за замовчуванням, яка повністю замінюється аргументами docker run. Якщо вказано обидві інструкції у форматі exec, CMD стає списком аргументів за замовчуванням для ENTRYPOINT: наприклад, ENTRYPOINT ["httpd"] і CMD ["-D", "FOREGROUND"] дадуть команду httpd -D FOREGROUND, а docker run image -X запустить httpd -X.
+     3. Чому прапорець -D FOREGROUND є обов’язковим при запуску Apache2 всередині Docker-контейнера?
+     Контейнер працює, доки працює його головний процес (PID 1). За замовчуванням httpd демонізується: батьківський процес створює фоновий і завершується, після чого Docker вважає контейнер завершеним і зупиняє його. -D FOREGROUND залишає Apache на передньому плані, тому він лишається PID 1, отримує сигнали від docker stop і виводить повідомлення в stdout/stderr, доступні через docker logs.
+     4. Яка різниця між механізмами Bind Mounts та Docker Named Volumes? У яких випадках використовується кожен із них?
+     Bind mount монтує в контейнер довільний існуючий шлях файлової системи хоста; вміст повністю контролюється хостом, залежить від його структури каталогів і прав. Його використовують у розробці (монтування коду), для передачі конфігурацій і для отримання журналів на хост, як у цій роботі. Named volume створюється й керується Docker (docker volume create, каталог у /var/lib/docker/volumes), не залежить від шляхів хоста, заповнюється вмістом образу при першому монтуванні, підтримує драйвери зовнішніх сховищ. Томи застосовують для постійних даних застосунків, наприклад файлів БД.
+     5. Навіщо об’єднувати команди встановлення пакетів apk add та видалення тимчасових файлів в один інструкційний блок RUN?
+     Кожна інструкція RUN створює окремий незмінний шар. Якщо видалити кеш у наступному RUN, файли лишаться в попередньому шарі й надалі займатимуть місце в образі – новий шар лише позначає їх видаленими. Об’єднання через && гарантує, що тимчасові файли не потрапляють у жоден шар, зменшує кількість шарів, а також зупиняє збирання при помилці будь-якої команди ланцюжка.
+
+ВИСНОВКИ
+
+     У ході роботи створено власний образ my-apache-alpine:v1 на основі Alpine 3.22 з вебсервером Apache2, власною головною сторінкою та сторінкою 404. Розмір образу становить 12,3 МБ, що приблизно в 10 разів менше за офіційний образ httpd на базі Debian; цього досягнуто вибором мінімального базового образу та встановленням пакетів в одному шарі без кешу.
+     Перевірено прокидання портів, перегляд логів контейнера, збереження журналів Apache на хості через bind mount і роботу всередині контейнера через docker exec. Головний процес httpd працює в режимі FOREGROUND як PID 1, що забезпечує коректну зупинку контейнера.
+
+ВИКОРИСТАНІ ДЖЕРЕЛА
+
+     1. Mouat A. Using Docker : Developing and Deploying Software with Containers. Sebastopol : O’Reilly Media, 2015. 354 p.
+     2. Poulton N. Docker Deep Dive. 2023 ed. London : Independently published, 2023. 330 p.
+     3. Apache HTTP Server Version 2.4 Documentation. URL: https://httpd.apache.org/docs/2.4/ (дата звернення: 12.12.2026).
+     4. Docker Docs. Best practices for writing Dockerfiles. URL: https://docs.docker.com/develop/develop-images/dockerfile_best-practices/ (дата звернення: 12.12.2026).
+     5. Alpine Linux Wiki. Alpine Package Keeper. URL: https://wiki.alpinelinux.org/wiki/Alpine_Package_Keeper (дата звернення: 12.12.2026).
+
+ДОДАТОК А
+Відеозапис
+
+     До цієї версії звіту відеозапис не додано.
+
+ДОДАТОК Б
+Програмний код
+
+     Повні тексти файлів веб-контенту проєкту (Dockerfile наведено в підрозділі 4.2).
+     Файл public_html/index.html
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ЛР3 – Apache2 на Alpine Linux</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #f4f6f8; color: #222; margin: 0; }
+    header { background: #0d4f8b; color: #fff; padding: 24px 40px; }
+    main { padding: 24px 40px; max-width: 900px; }
+    table { border-collapse: collapse; }
+    td { padding: 6px 16px 6px 0; }
+    .ok { color: #1a7f37; font-weight: bold; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Вебсервер Apache2 у Docker-контейнері</h1>
+    <p>Лабораторна робота № 3, дисципліна «Технології DevOps»</p>
+  </header>
+  <main>
+    <table>
+      <tr><td>Студент:</td><td>Боков Віталій</td></tr>
+      <tr><td>Група:</td><td>ПЗПІ-23-2</td></tr>
+      <tr><td>Базовий образ:</td><td>Alpine Linux</td></tr>
+      <tr><td>Статус вебсервера:</td><td class="ok">працює (Apache httpd, порт 80 контейнера)</td></tr>
+    </table>
+    <p>Сторінку віддає Apache2, встановлений у власному образі <code>my-apache-alpine:v1</code>.</p>
+  </main>
+</body>
+</html>
+
+     Файл public_html/404.html
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>404 – сторінку не знайдено</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #1e2a38; color: #f1f1f1;
+           display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
+    .box { text-align: center; }
+    h1 { font-size: 96px; margin: 0; color: #f4a259; }
+    a { color: #8ecae6; }
+  </style>
+</head>
+<body>
+  <div class="box">
+    <h1>404</h1>
+    <p>Запитаної сторінки на цьому сервері немає.</p>
+    <p><a href="/">Повернутися на головну</a></p>
+  </div>
+</body>
+</html>
+
+ДОДАТОК В
+Журнал команд
+
+     Повний перелік команд (файл commands-listing.txt каталогу pzpi-23-2-bokov-vitalii-lab3).
+# ЛР3. Журнал команд, виконаних у ВМ Debian 12 (користувач vitalii, група docker)
+
+# --- Підготовка: встановлення Docker Engine
+sudo apt install -y docker.io
+sudo usermod -aG docker vitalii
+
+# --- Завдання 1. Створення структури проєкту
+mkdir -p ~/devops-lab3-docker/public_html
+# (index.html, 404.html та Dockerfile створено в редакторі та скопійовано у ВМ через scp)
+
+# --- Перевірка Docker Engine (встановлено: sudo apt install -y docker.io; sudo usermod -aG docker vitalii)
+docker version --format 'Client {{.Client.Version}} / Server {{.Server.Version}}'
+systemctl is-active docker
+id -nG
+
+# --- Завдання 1. Структура проєкту (файли скопійовано у ВМ через scp)
+cd ~/devops-lab3-docker
+find . -type f | sort
+cat public_html/index.html
+
+# --- Завдання 2. Dockerfile
+cd ~/devops-lab3-docker
+cat Dockerfile
+
+# --- Завдання 3. Збірка образу
+cd ~/devops-lab3-docker
+docker build -t my-apache-alpine:v1 .
+
+# --- Завдання 3. Аналіз розміру образу
+docker pull -q httpd:latest
+docker images
+docker image inspect -f '{{.Size}}' my-apache-alpine:v1 httpd:latest alpine:3.22
+docker history my-apache-alpine:v1
+
+# --- Завдання 3. Запуск контейнера
+cd ~/devops-lab3-docker
+docker run -d -p 8080:80 --name web_server my-apache-alpine:v1
+docker ps
+curl -s http://localhost:8080 | head -n 12
+curl -s -o /dev/null -w 'GET /missing-page -> HTTP %{http_code}\n' http://localhost:8080/missing-page
+
+# --- Завдання 3. Логи контейнера
+docker logs web_server; echo "exit code: $?, lines: $(docker logs web_server 2>&1 | wc -l)"
+docker exec web_server ls -l /var/log/apache2/
+docker exec web_server tail -n 3 /var/log/apache2/access.log
+
+# --- Завдання 4. Bind mount для логів
+cd ~/devops-lab3-docker
+docker run -d -p 8081:80 \
+  -v $(pwd)/host_logs:/var/log/apache2 \
+  --name web_server_mounted my-apache-alpine:v1
+for i in 1 2 3 4 5; do curl -s -o /dev/null -w '%{http_code} ' http://localhost:8081/; done; curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8081/nope.html
+ls -l host_logs
+cat host_logs/access.log
+cat host_logs/error.log
+
+# --- Завдання 4. Інтерактивна сесія в контейнері
+(sleep 2; echo 'ps aux'; sleep 2; echo 'exit') | script -qec 'docker exec -it web_server sh' /dev/null
+
+# --- Завдання 4. Зупинка та видалення контейнерів
+docker stop web_server web_server_mounted
+docker rm web_server web_server_mounted
+docker ps -a
+ls -l ~/devops-lab3-docker/host_logs

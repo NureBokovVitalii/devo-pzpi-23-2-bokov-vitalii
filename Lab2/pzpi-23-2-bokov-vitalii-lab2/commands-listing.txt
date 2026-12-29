@@ -1,0 +1,126 @@
+# ЛР2. Журнал команд, виконаних у ВМ Debian 12 від імені root (sudo -H bash)
+
+# --- Крок 1. Оновлення системи
+cat /etc/debian_version; id
+apt update && apt upgrade -y
+
+# --- Крок 1. Системні утиліти
+apt install -y lsb-release ca-certificates apt-transport-https \
+               software-properties-common gnupg2 zlib1g unzip curl wget
+mkdir -p ~/opencart_install
+cd ~/opencart_install; pwd
+
+# --- Крок 2. Репозиторій MySQL APT
+cd ~/opencart_install
+wget -c -nv https://dev.mysql.com/get/mysql-apt-config_0.8.40-1_all.deb
+echo 'mysql-apt-config mysql-apt-config/select-server select mysql-8.4-lts' | debconf-set-selections
+dpkg -i mysql-apt-config_0.8.40-1_all.deb
+cat /etc/apt/sources.list.d/mysql.list
+apt update 2>&1 | grep -i mysql
+
+# --- Крок 2. Встановлення MySQL Server
+debconf-set-selections <<'EOF'
+mysql-community-server mysql-community-server/root-pass password Lv-2026DevOps
+mysql-community-server mysql-community-server/re-root-pass password Lv-2026DevOps
+EOF
+apt install -y mysql-server
+mysql --version
+
+# --- Крок 2. Служба mysql
+systemctl enable mysql.service
+systemctl restart mysql.service
+systemctl status mysql.service --no-pager
+
+# --- Крок 2. mysql_secure_installation
+mysql_secure_installation -u root --password='Lv-2026DevOps' --use-default
+
+# --- Крок 2. Користувачі та БД
+mysql -u root --password='Lv-2026DevOps' <<'SQL_CODE'
+CREATE USER 'Lv-2026DevOps'@'localhost' IDENTIFIED BY 'Lv-2026DevOps';
+GRANT ALL PRIVILEGES ON *.* TO 'Lv-2026DevOps'@'localhost';
+
+CREATE USER 'Lv-2026DevOps'@'%' IDENTIFIED BY 'Lv-2026DevOps';
+GRANT ALL PRIVILEGES ON *.* TO 'Lv-2026DevOps'@'%';
+
+CREATE DATABASE opencart CHARACTER SET utf8 COLLATE utf8_bin;
+SHOW DATABASES;
+SQL_CODE
+mysql -u root --password='Lv-2026DevOps' -e "SELECT user, host, plugin FROM mysql.user WHERE user LIKE 'Lv%';"
+
+# --- Крок 3. Apache2
+apt-get install -y apache2 apache2-utils
+systemctl enable apache2
+date_label="$(date +%y%m%d%H%M)"
+cp /etc/apache2/apache2.conf /etc/apache2/apache2.conf-${date_label}
+sed -i 's/AllowOverride None/AllowOverride All/g' /etc/apache2/apache2.conf
+ls /etc/apache2/apache2.conf*
+grep -n 'AllowOverride' /etc/apache2/apache2.conf
+systemctl restart apache2
+systemctl status apache2 --no-pager
+
+# --- Крок 4. Репозиторій PHP (packages.sury.org)
+curl -sSLo /usr/share/keyrings/deb.sury.org-php.gpg https://packages.sury.org/php/apt.gpg
+echo "deb [signed-by=/usr/share/keyrings/deb.sury.org-php.gpg] https://packages.sury.org/php/ $(lsb_release -sc) main" > /etc/apt/sources.list.d/php.list
+cat /etc/apt/sources.list.d/php.list
+apt update 2>&1 | tail -n 3
+apt-cache policy php7.3 | head -n 4
+
+# --- Крок 4. PHP 7.3
+apt install -y php7.3 php7.3-common php7.3-cli
+apt install -y \
+    php7.3-fpm php7.3-opcache php7.3-gd php7.3-mysql php7.3-curl php7.3-intl \
+    php7.3-xsl php7.3-mbstring php7.3-zip php7.3-bcmath php7.3-soap php7.3-ldap \
+    php7.3-odbc php-pear php7.3-xml php7.3-xmlrpc php7.3-snmp php7.3-mcrypt \
+    libapache2-mod-php7.3
+php -v
+php -m | grep -iE 'mysqli|gd|curl|zip|mbstring|mcrypt|opcache' | tr '\n' ' '; echo
+
+# --- Крок 4. FastCGI / PHP-FPM
+a2enmod proxy_fcgi setenvif
+a2enconf php7.3-fpm
+systemctl restart apache2
+systemctl status apache2 --no-pager
+systemctl is-active php7.3-fpm
+apache2ctl -M 2>/dev/null | grep -E 'php|proxy_fcgi|mpm'
+
+# --- Крок 5. OpenCart 3.0.3.8
+cd ~/opencart_install
+wget -c -nv 'https://github.com/opencart/opencart/releases/download/3.0.3.8/opencart-3.0.3.8.zip'
+sha256sum opencart-3.0.3.8.zip; ls -lh opencart-3.0.3.8.zip
+unzip -q opencart-3.0.3.8.zip
+ls
+mv upload /var/www/html/opencart
+cd /var/www/html/opencart/
+cp config-dist.php config.php
+cp ./admin/config-dist.php ./admin/config.php
+chown -R www-data:www-data /var/www/html/opencart
+chmod -R 755 /var/www/html/opencart
+ls -l /var/www/html/opencart
+apt autoremove -y
+
+# --- Крок 6. IP-адреса
+ip address | grep 'inet '
+curl -s -o /dev/null -w 'HTTP %{http_code}\n' http://localhost/opencart/install/index.php
+
+# --- Виправлення: mysql_native_password для PHP 7.3
+grep -n 'mysql_native_password' /etc/mysql/mysql.conf.d/mysqld.cnf || echo 'mysql_native_password=ON' >> /etc/mysql/mysql.conf.d/mysqld.cnf
+tail -n 3 /etc/mysql/mysql.conf.d/mysqld.cnf
+systemctl restart mysql
+mysql -u root --password='Lv-2026DevOps' -e "SELECT plugin_name, plugin_status FROM information_schema.plugins WHERE plugin_name='mysql_native_password';"
+mysql -u root --password='Lv-2026DevOps' <<'SQL_CODE'
+ALTER USER 'Lv-2026DevOps'@'localhost' IDENTIFIED WITH mysql_native_password BY 'Lv-2026DevOps';
+ALTER USER 'Lv-2026DevOps'@'%' IDENTIFIED WITH mysql_native_password BY 'Lv-2026DevOps';
+SELECT user, host, plugin FROM mysql.user WHERE user LIKE 'Lv%';
+SQL_CODE
+php -r '$m = new mysqli("localhost", "Lv-2026DevOps", "Lv-2026DevOps", "opencart"); echo "connect_errno=", $m->connect_errno, ", server ", $m->server_info, PHP_EOL;'
+
+# --- Крок 6. Після веб-інсталяції
+ls /var/www/html/opencart
+rm -rf /var/www/html/opencart/install
+ls /var/www/html/opencart
+grep -E "^define\('(HTTP_SERVER|DB_HOSTNAME|DB_USERNAME|DB_DATABASE|DB_PREFIX)" /var/www/html/opencart/config.php
+mysql -u root --password='Lv-2026DevOps' -e 'SELECT COUNT(*) AS tables_count FROM information_schema.tables WHERE table_schema="opencart";'
+curl -s -o /dev/null -w 'storefront: HTTP %{http_code}\n' http://localhost/opencart/
+systemctl is-active apache2 mysql php7.3-fpm
+
+# --- Веб-майстер OpenCart: пройдено в headless Chrome скриптом opencart_web_install.py

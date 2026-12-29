@@ -1,0 +1,453 @@
+МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ
+     ХАРКІВСЬКИЙ НАЦІОНАЛЬНИЙ УНІВЕРСИТЕТ РАДІОЕЛЕКТРОНІКИ
+
+     Кафедра програмної інженерії
+
+     ЗВІТ
+     з лабораторної роботи № 2
+     з дисципліни «Технології DevOps»
+     на тему: «Розгортання OpenCart на Debian сервері»
+
+     Виконав: ст. гр. ПЗПІ-23-2 Боков Віталій
+     Перевірив: ст. викладач кафедри ПІ Сокорчук Ігор Петрович
+
+     Харків 2026
+
+1 ІСТОРІЯ ЗМІН
+
+     Зміни у звіті наведено у табл. 1.1.
+     Таблиця 1.1 – Історія змін звіту
+№ | Дата | Версія звіту | Опис змін та виправлень
+1 | 12.12.2026 | 1 | Створено розділ «Завдання»; Створено розділ «Теоретичні відомості»; Створено розділ «Опис виконаної роботи»; Створено розділ «Відповіді на контрольні запитання»; Створено розділ «Висновки»; Створено додатки А, Б та В
+2 | 29.12.2026 | 2 | Виправлено номер групи; Оновлено додаток А
+
+2 ЗАВДАННЯ
+
+     Мета роботи – отримати практичні навички адміністрування Linux-сервера, налаштування веб-сервера Apache, СУБД MySQL та інтерпретатора PHP (стек LAMP) і розгортання веб-орієнтованої системи на прикладі CMS OpenCart 3.0.
+     Відповідно до методичних вказівок необхідно:
+     – оновити систему та встановити службові утиліти для роботи з репозиторіями й архівами;
+     – підключити офіційний репозиторій MySQL APT, встановити MySQL Server, виконати mysql_secure_installation, створити користувача Lv-2026DevOps і базу даних opencart;
+     – встановити Apache2, зробити резервну копію apache2.conf і дозволити .htaccess (AllowOverride All);
+     – встановити PHP 7.3 з розширеннями, потрібними OpenCart, і підключити PHP-FPM через proxy_fcgi;
+     – завантажити OpenCart 3.0.3.8, розмістити його у /var/www/html/opencart, підготувати конфігураційні файли та права для www-data;
+     – пройти веб-майстер встановлення, видалити каталог install і перевірити вітрину та панель адміністрування;
+     – оформити звіт і підготувати відеозапис з демонстрацією роботи магазину.
+
+3 ТЕОРЕТИЧНІ ВІДОМОСТІ
+
+     LAMP – стек серверного програмного забезпечення: Linux (операційна система), Apache (HTTP-сервер), MySQL/MariaDB (реляційна СУБД) і PHP (мова генерації динамічних сторінок). Apache приймає запит, передає PHP-скрипт інтерпретатору, а той звертається до бази даних і повертає готову HTML-сторінку [1, 3].
+     PHP може працювати як модуль Apache (mod_php, вбудований у кожен процес веб-сервера) або як окрема служба PHP-FPM (FastCGI Process Manager), до якої Apache звертається через mod_proxy_fcgi. FPM має власний пул процесів, може працювати від окремого користувача і дозволяє використовувати багатопотоковий MPM event [2].
+     OpenCart – CMS з відкритим кодом для інтернет-магазинів, написана на PHP за архітектурою MVC(L); дані зберігаються в MySQL, а встановлення виконується через веб-майстер install/, який створює таблиці БД і записує параметри у config.php та admin/config.php [4].
+
+4 ОПИС ВИКОНАНОЇ РОБОТИ
+
+     Методичні вказівки розраховані на Debian 10 і PHP 7.3. Роботу виконано у ВМ з Debian GNU/Linux 12 (bookworm), запущеній у портативному QEMU на хості з Windows 11 (та сама ВМ, що й у ЛР1); порт 80 ВМ проброшено на порт 8180 хоста, тому веб-інтерфейс відкривався за адресою http://localhost:8180/opencart/. Через новішу версію ОС довелося внести такі зміни:
+     – замість mysql-apt-config_0.8.22 (не підтримує bookworm) використано актуальний пакет mysql-apt-config_0.8.40, вибрано гілку MySQL 8.4 LTS;
+     – PHP 7.3 відсутній у репозиторіях Debian 12, тому підключено репозиторій packages.sury.org, де зібрано PHP 7.3 для bookworm; пакет php7.3-pear замінено на php-pear (окремого пакета для 7.3 немає);
+     – для сумісності PHP 7.3 з MySQL 8.4 увімкнено плагін автентифікації mysql_native_password (див. п. 4.3);
+     – інтерактивні діалоги (вибір версії MySQL, пароль root) задано через debconf-set-selections, а mysql_secure_installation запущено з ключем --use-default.
+     Усі команди виконувались у сеансі SSH від імені root (sudo -H bash); пароль root MySQL задано Lv-2026DevOps, як і для користувача БД (у примітці методички згадано Lv-2022DevOps, але SQL-команди методички використовують Lv-2026DevOps). Повний журнал команд наведено в додатку В, зведений скрипт встановлення – у додатку Б.
+
+     4.1 Підготовка системи та встановлення залежностей
+
+     Команда apt update && apt upgrade -y оновила списки пакетів і систему (оновлено 1 пакет, бо образ ВМ свіжий), після чого встановлено утиліти lsb-release, gnupg2, unzip, curl, wget тощо (рис. 4.1). Для інсталяційних файлів створено каталог ~/opencart_install.
+
+Рисунок 4.1 – Результат оновлення системи та встановлення утиліт
+
+     4.2 Встановлення та налаштування MySQL Server
+
+     Пакет mysql-apt-config завантажено з dev.mysql.com і встановлено через dpkg -i; він додав файл /etc/apt/sources.list.d/mysql.list з репозиторіями repo.mysql.com для bookworm і ключ підпису. Після apt update у списку джерел з’явилися індекси гілки mysql-8.4-lts (рис. 4.2).
+
+Рисунок 4.2 – Результат підключення репозиторію MySQL APT
+
+     MySQL Server встановлено командою apt install -y mysql-server; пароль root попередньо передано через debconf. Встановлено MySQL Community Server 8.4.13. Службу ввімкнено й перезапущено, її стан – active (running), статус Server is operational (рис. 4.3).
+
+Рисунок 4.3 – Результат перевірки служби mysql
+
+     Скрипт mysql_secure_installation з ключем --use-default виконав типові дії без діалогу: увімкнув компонент перевірки паролів (політика STRONG), видалив анонімних користувачів і тестову БД, заборонив віддалений вхід root і перезавантажив таблиці привілеїв (рис. 4.4).
+
+Рисунок 4.4 – Результат виконання mysql_secure_installation
+
+     SQL-команди з методички створили користувача Lv-2026DevOps для localhost і %, надали йому всі привілеї та створили БД opencart з кодуванням utf8 і порівнянням utf8_bin; SHOW DATABASES підтвердив її наявність (рис. 4.5). Обидва облікові записи отримали плагін caching_sha2_password, типовий для MySQL 8.4.
+
+Рисунок 4.5 – Результат створення користувача та бази даних opencart
+
+     4.3 Встановлення та конфігурація Apache2 і PHP 7.3
+
+     Apache 2.4 встановлено з репозиторію Debian і ввімкнено в автозапуск. Перед зміною конфігурації створено резервну копію apache2.conf-<дата>, після чого sed замінив усі AllowOverride None на AllowOverride All, що дозволяє OpenCart використовувати власні .htaccess (рис. 4.6).
+
+Рисунок 4.6 – Результат налаштування AllowOverride та перевірки служби apache2
+
+     Після підключення репозиторію packages.sury.org (ключ у /usr/share/keyrings, джерело з signed-by) кандидатом для встановлення став PHP 7.3.33. Встановлено базові пакети та всі розширення з методички разом з libapache2-mod-php7.3. Команда php -v підтвердила версію 7.3.33 з Zend OPcache, а php -m – наявність mysqli, gd, curl, zip, mbstring, mcrypt (рис. 4.7).
+
+Рисунок 4.7 – Результат встановлення PHP 7.3
+
+     Командами a2enmod proxy_fcgi setenvif і a2enconf php7.3-fpm підключено FastCGI-проксі та конфігурацію PHP-FPM, служба php7.3-fpm активна. Оскільки разом з модулем libapache2-mod-php7.3 у Apache завантажено php7_module (MPM prefork), конфігурація php7.3-fpm.conf, що містить умову <IfModule !mod_php7.c>, не перехоплює обробку: PHP-скрипти виконує модуль Apache, а PHP-FPM залишається готовим до використання (рис. 4.8).
+
+Рисунок 4.8 – Результат підключення proxy_fcgi та конфігурації php7.3-fpm
+
+     4.4 Розгортання OpenCart 3.0.3.8
+
+     Архів opencart-3.0.3.8.zip (8,6 МБ) завантажено з GitHub Releases і розпаковано; каталог upload перенесено у /var/www/html/opencart, з шаблонів config-dist.php створено порожні config.php і admin/config.php, які заповнює майстер. Власником файлів зроблено www-data, права – 755 (рис. 4.9). Сервер має адреси 10.0.2.15 (NAT QEMU) та 192.168.56.10 (внутрішня мережа), майстер відповідає кодом HTTP 200.
+
+Рисунок 4.9 – Результат розгортання файлів OpenCart
+
+     4.5 Веб-інсталяція OpenCart
+
+     Майстер встановлення відкривався в браузері Google Chrome у headless-режимі за адресою http://localhost:8180/opencart/install/index.php; кроки проходились скриптом на Python Playwright (додаток Б), знімки екрана зроблено на кожному кроці. На першому кроці показано ліцензійну угоду GNU GPL v3 (рис. 4.10).
+
+Рисунок 4.10 – Крок 1 майстра встановлення OpenCart – ліцензія
+
+     Крок перевірки середовища (рис. 4.11) підтвердив відповідність вимогам: PHP 7.3.33, register_globals і magic_quotes_gpc вимкнені, розширення Database, GD, cURL, OpenSSL, ZLIB, ZIP увімкнені, файли конфігурації та каталоги image/ і system/storage/ доступні для запису.
+
+Рисунок 4.11 – Крок 2 майстра встановлення – перевірка середовища
+
+     На кроці конфігурації (рис. 4.12) вказано драйвер MySQLi, хост localhost, користувача й пароль Lv-2026DevOps, БД opencart, префікс oc_, а також логін адміністратора admin з паролем Lv-2026DevOps.
+
+Рисунок 4.12 – Крок 3 майстра встановлення – параметри БД та адміністратора
+
+     4.6 Усунення несумісності PHP 7.3 та MySQL 8.4
+
+     Перша спроба завершилася помилкою «Could not make a database link using Lv-2026DevOps@localhost» (рис. 4.13). Перевірка з командного рядка показала причину – помилку 2054 «The server requested authentication method unknown to the client»: драйвер mysqlnd у PHP 7.3 не підтримує плагін caching_sha2_password, а в MySQL 8.4 старий плагін mysql_native_password вимкнено за замовчуванням.
+
+Рисунок 4.13 – Помилка підключення до БД на кроці 3 майстра
+
+     Плагін увімкнено параметром mysql_native_password=ON у /etc/mysql/mysql.conf.d/mysqld.cnf, після перезапуску MySQL його стан – ACTIVE. Для обох записів Lv-2026DevOps змінено метод автентифікації командою ALTER USER ... IDENTIFIED WITH mysql_native_password, після чого тестове підключення через mysqli повернуло connect_errno=0 (рис. 4.14).
+
+Рисунок 4.14 – Результат увімкнення mysql_native_password і перевірки підключення з PHP
+
+     Повторне надсилання форми завершилося успішно – майстер показав сторінку «Installation complete» з нагадуванням видалити каталог встановлення (рис. 4.15).
+
+Рисунок 4.15 – Крок 4 майстра встановлення – завершення
+
+     4.7 Завершальні дії та перевірка магазину
+
+     Каталог /var/www/html/opencart/install видалено командою rm -rf. Перевірка показала, що майстер записав у config.php адресу http://localhost:8180/opencart/ і параметри БД, у базі opencart створено 136 таблиць з префіксом oc_, вітрина відповідає кодом 200, служби apache2, mysql і php7.3-fpm активні (рис. 4.16).
+
+Рисунок 4.16 – Результат видалення каталогу install та перевірки встановлення
+
+     Головна сторінка згенерованого магазину з демонстраційними товарами показана на рис. 4.17.
+
+Рисунок 4.17 – Головна сторінка магазину OpenCart
+
+     Вхід до панелі адміністрування виконано за адресою /opencart/admin/ (рис. 4.18). Після входу OpenCart показав повідомлення безпеки з пропозицією винести каталог storage за межі кореня веб-сервера (рис. 4.19).
+
+Рисунок 4.18 – Сторінка входу до панелі адміністрування
+
+Рисунок 4.19 – Повідомлення безпеки щодо каталогу storage
+
+     Після закриття повідомлення відкривається панель керування з нульовою статистикою замовлень нового магазину; у нижньому колонтитулі вказано версію 3.0.3.8 (рис. 4.20).
+
+Рисунок 4.20 – Панель адміністрування OpenCart
+
+5 ВІДПОВІДІ НА КОНТРОЛЬНІ ЗАПИТАННЯ
+
+     1. Що таке стек LAMP і з яких основних компонентів він складається?
+     LAMP – набір програм для запуску динамічних веб-застосунків: Linux як ОС, Apache як HTTP-сервер, MySQL або MariaDB як СУБД і PHP (інколи Perl чи Python) як мова серверної логіки. У цій роботі стек складали Debian 12, Apache 2.4, MySQL 8.4 і PHP 7.3.
+     2. У чому полягає різниця між використанням PHP як модуля Apache (libapache2-mod-php) та режимом PHP-FPM?
+     Модуль mod_php вбудовує інтерпретатор у кожен процес Apache: налаштування просте, але кожен процес, навіть той, що віддає статику, споживає пам’ять PHP, скрипти виконуються від користувача веб-сервера, а сам Apache мусить працювати в MPM prefork. PHP-FPM – окрема служба з пулом процесів, з якою Apache спілкується за протоколом FastCGI через proxy_fcgi; це дозволяє використовувати MPM event, задавати окремі пули й користувачів для сайтів, гнучко керувати кількістю процесів і перезапускати PHP незалежно від веб-сервера.
+     3. За що відповідає директива AllowOverride All у конфігураційному файлі Apache?
+     Директива визначає, які директиви можна перевизначати у файлах .htaccess всередині каталогу. Значення All дозволяє будь-які, тож OpenCart може через свій .htaccess вмикати mod_rewrite для SEO-URL і забороняти доступ до службових файлів. При None файли .htaccess ігноруються.
+     4. Навіщо змінювати права власності каталогу CMS на користувача www-data?
+     Процеси Apache і PHP працюють від користувача www-data. CMS повинна записувати config.php під час встановлення, кеш, журнали, завантажені зображення в image/ і system/storage/; без права власності майстер позначив би ці шляхи як Unwritable, і встановлення не завершилося б.
+     5. Чому важливо видаляти каталог install/ після завершення інсталяції CMS?
+     Майстер встановлення доступний будь-кому, хто знає URL. Якщо його залишити, зловмисник може повторно запустити встановлення, перезаписати config.php, підключити сайт до власної БД або отримати відомості про сервер. Тому OpenCart прямо вимагає видалити каталог, що й було зроблено.
+     6. Які SQL-команди використовуються для створення користувача та надання йому повних прав на конкретну БД?
+     Користувач створюється командою CREATE USER 'user'@'localhost' IDENTIFIED BY 'password';, права на одну базу надаються командою GRANT ALL PRIVILEGES ON opencart.* TO 'user'@'localhost';, після чого за потреби виконується FLUSH PRIVILEGES;. У методичці використано ON ., тобто права на всі бази сервера, що для робочого середовища надмірно – безпечніше обмежуватися конкретною БД.
+
+ВИСНОВКИ
+
+     У ході роботи на Debian 12 розгорнуто стек LAMP: MySQL 8.4 з офіційного репозиторію MySQL APT, Apache 2.4 з дозволеними .htaccess і PHP 7.3 з репозиторію sury.org з усіма розширеннями, потрібними OpenCart. Встановлено OpenCart 3.0.3.8: веб-майстер створив 136 таблиць у БД, вітрина та панель адміністрування працюють, каталог install видалено.
+     Найважливішим практичним результатом стало виявлення несумісності застарілого PHP 7.3 з типовим методом автентифікації MySQL 8.4 і її усунення ввімкненням mysql_native_password. Це показує, що інструкції під старі версії ОС потрібно перевіряти на актуальному ПЗ, а для нових встановлень доцільніше обирати версію PHP, що підтримується.
+
+ВИКОРИСТАНІ ДЖЕРЕЛА
+
+     1. Немет Е., Снайдер Г., Гейн Т. Р., Whaley B., Макін Д. UNIX and Linux System Administration Handbook. 5th ed. Boston : Addison-Wesley, 2017. 1232 p.
+     2. Apache HTTP Server Version 2.4 Documentation. URL: https://httpd.apache.org/docs/2.4/ (дата звернення: 12.12.2026).
+     3. MySQL 8.4 Reference Manual. URL: https://dev.mysql.com/doc/refman/8.4/en/ (дата звернення: 12.12.2026).
+     4. OpenCart Documentation. URL: https://docs.opencart.com/ (дата звернення: 12.12.2026).
+
+ДОДАТОК А
+Відеозапис
+
+     До цієї версії звіту відеозапис не додано.
+
+ДОДАТОК Б
+Програмний код скриптів
+
+     Зведений Bash-скрипт встановлення містить ті самі команди, що виконувались покроково (разом із виправленням автентифікації MySQL); скрипт на Python Playwright проходить веб-майстер і робить знімки екрана.
+     Файл install_opencart.sh
+#!/usr/bin/env bash
+# Встановлення LAMP (MySQL 8.4 + Apache2 + PHP 7.3) та OpenCart 3.0.3.8 на Debian 12 (bookworm).
+# Скрипт зведено з команд, які виконувались покроково у ВМ (див. commands-listing.txt).
+# Запуск: sudo bash install_opencart.sh
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive
+PW='Lv-2026DevOps'
+MYSQL_APT_CONFIG='mysql-apt-config_0.8.40-1_all.deb'
+OC_VER='3.0.3.8'
+
+# Крок 1. Підготовка системи
+apt update && apt upgrade -y
+apt install -y lsb-release ca-certificates apt-transport-https \
+               software-properties-common gnupg2 zlib1g unzip curl wget
+mkdir -p ~/opencart_install && cd ~/opencart_install
+
+# Крок 2. MySQL Server з репозиторію MySQL APT
+wget -c -nv "https://dev.mysql.com/get/${MYSQL_APT_CONFIG}"
+echo 'mysql-apt-config mysql-apt-config/select-server select mysql-8.4-lts' | debconf-set-selections
+dpkg -i "${MYSQL_APT_CONFIG}"
+apt update
+debconf-set-selections <<SEL
+mysql-community-server mysql-community-server/root-pass password ${PW}
+mysql-community-server mysql-community-server/re-root-pass password ${PW}
+SEL
+apt install -y mysql-server
+# PHP 7.3 не підтримує caching_sha2_password -> вмикаємо mysql_native_password
+grep -q 'mysql_native_password' /etc/mysql/mysql.conf.d/mysqld.cnf || \
+    echo 'mysql_native_password=ON' >> /etc/mysql/mysql.conf.d/mysqld.cnf
+systemctl enable mysql.service
+systemctl restart mysql.service
+mysql_secure_installation -u root --password="${PW}" --use-default
+mysql -u root --password="${PW}" <<SQL_CODE
+CREATE USER '${PW}'@'localhost' IDENTIFIED WITH mysql_native_password BY '${PW}';
+GRANT ALL PRIVILEGES ON *.* TO '${PW}'@'localhost';
+CREATE USER '${PW}'@'%' IDENTIFIED WITH mysql_native_password BY '${PW}';
+GRANT ALL PRIVILEGES ON *.* TO '${PW}'@'%';
+CREATE DATABASE opencart CHARACTER SET utf8 COLLATE utf8_bin;
+SHOW DATABASES;
+SQL_CODE
+
+# Крок 3. Apache2
+apt-get install -y apache2 apache2-utils
+systemctl enable apache2
+date_label="$(date +%y%m%d%H%M)"
+cp /etc/apache2/apache2.conf "/etc/apache2/apache2.conf-${date_label}"
+sed -i 's/AllowOverride None/AllowOverride All/g' /etc/apache2/apache2.conf
+systemctl restart apache2
+
+# Крок 4. PHP 7.3 з репозиторію packages.sury.org
+curl -sSLo /usr/share/keyrings/deb.sury.org-php.gpg https://packages.sury.org/php/apt.gpg
+echo "deb [signed-by=/usr/share/keyrings/deb.sury.org-php.gpg] https://packages.sury.org/php/ $(lsb_release -sc) main" \
+    > /etc/apt/sources.list.d/php.list
+apt update
+apt install -y php7.3 php7.3-common php7.3-cli
+apt install -y php7.3-fpm php7.3-opcache php7.3-gd php7.3-mysql php7.3-curl php7.3-intl \
+    php7.3-xsl php7.3-mbstring php7.3-zip php7.3-bcmath php7.3-soap php7.3-ldap \
+    php7.3-odbc php-pear php7.3-xml php7.3-xmlrpc php7.3-snmp php7.3-mcrypt \
+    libapache2-mod-php7.3
+a2enmod proxy_fcgi setenvif
+a2enconf php7.3-fpm
+systemctl restart apache2
+
+# Крок 5. OpenCart
+cd ~/opencart_install
+wget -c -nv "https://github.com/opencart/opencart/releases/download/${OC_VER}/opencart-${OC_VER}.zip"
+unzip -q -o "opencart-${OC_VER}.zip"
+mv upload /var/www/html/opencart
+cd /var/www/html/opencart/
+cp config-dist.php config.php
+cp ./admin/config-dist.php ./admin/config.php
+chown -R www-data:www-data /var/www/html/opencart
+chmod -R 755 /var/www/html/opencart
+apt autoremove -y
+
+ip address | grep 'inet '
+echo "Відкрийте http://<IP>/opencart/install/index.php, пройдіть майстер, потім виконайте:"
+echo "  rm -rf /var/www/html/opencart/install"
+
+     Файл opencart_web_install.py
+# -*- coding: utf-8 -*-
+"""Проходження веб-майстра встановлення OpenCart (headless Chrome, Playwright) зі знімками кожного кроку.
+python web_install.py install   — кроки майстра 1–4
+python web_install.py after     — вітрина та адмін-панель (після видалення install/)"""
+import sys
+from pathlib import Path
+
+from playwright.sync_api import sync_playwright
+
+IMG = Path(__file__).resolve().parent / "img"
+IMG.mkdir(exist_ok=True)
+BASE = "http://localhost:8180/opencart"
+PW = "Lv-2026DevOps"
+mode = sys.argv[1] if len(sys.argv) > 1 else "install"
+
+with sync_playwright() as p:
+    b = p.chromium.launch(channel="chrome", headless=True)
+    pg = b.new_page(viewport={"width": 1280, "height": 900})
+    if mode == "install":
+        pg.goto(f"{BASE}/install/index.php")
+        pg.wait_for_load_state("networkidle")
+        pg.screenshot(path=IMG / "oc_step1.png", full_page=True)
+        pg.click("input[type=submit][value=Continue], button:has-text('Continue')")
+        pg.wait_for_load_state("networkidle")
+        pg.screenshot(path=IMG / "oc_step2.png", full_page=True)
+        pg.click("input[type=submit][value=Continue], button:has-text('Continue')")
+        pg.wait_for_load_state("networkidle")
+        pg.fill("input[name=db_hostname]", "localhost")
+        pg.fill("input[name=db_username]", PW)
+        pg.fill("input[name=db_password]", PW)
+        pg.fill("input[name=db_database]", "opencart")
+        pg.fill("input[name=username]", "admin")
+        pg.fill("input[name=password]", PW)
+        pg.fill("input[name=email]", "admin@example.com")
+        pg.screenshot(path=IMG / "oc_step3.png", full_page=True)
+        pg.click("input[type=submit][value=Continue], button:has-text('Continue')")
+        pg.wait_for_load_state("networkidle", timeout=180000)
+        pg.screenshot(path=IMG / "oc_step4.png", full_page=True)
+        print("final url:", pg.url)
+        print(pg.inner_text("body")[:1500])
+    else:
+        pg.goto(f"{BASE}/")
+        pg.wait_for_load_state("networkidle")
+        pg.wait_for_timeout(2000)
+        # слайдер Swiper у headless-режимі ініціалізується лише після події resize
+        pg.set_viewport_size({"width": 1300, "height": 900}); pg.wait_for_timeout(1000)
+        pg.set_viewport_size({"width": 1280, "height": 900}); pg.wait_for_timeout(3000)
+        pg.screenshot(path=IMG / "oc_store.png", full_page=True)
+        pg.goto(f"{BASE}/admin/")
+        pg.wait_for_load_state("networkidle")
+        pg.screenshot(path=IMG / "oc_admin_login.png")
+        pg.fill("input[name=username]", "admin")
+        pg.fill("input[name=password]", PW)
+        pg.click("button[type=submit]")
+        pg.wait_for_load_state("networkidle")
+        pg.wait_for_timeout(1500)
+        pg.screenshot(path=IMG / "oc_admin_security.png")
+        pg.click("#modal-security .close")
+        pg.wait_for_timeout(1000)
+        pg.screenshot(path=IMG / "oc_admin_dashboard.png")
+        print("admin url:", pg.url)
+        print(pg.inner_text("body")[:800])
+    b.close()
+
+ДОДАТОК В
+Журнал команд
+
+     Повний перелік команд у хронологічному порядку (файл commands-listing.txt каталогу pzpi-23-2-bokov-vitalii-lab2).
+# ЛР2. Журнал команд, виконаних у ВМ Debian 12 від імені root (sudo -H bash)
+
+# --- Крок 1. Оновлення системи
+cat /etc/debian_version; id
+apt update && apt upgrade -y
+
+# --- Крок 1. Системні утиліти
+apt install -y lsb-release ca-certificates apt-transport-https \
+               software-properties-common gnupg2 zlib1g unzip curl wget
+mkdir -p ~/opencart_install
+cd ~/opencart_install; pwd
+
+# --- Крок 2. Репозиторій MySQL APT
+cd ~/opencart_install
+wget -c -nv https://dev.mysql.com/get/mysql-apt-config_0.8.40-1_all.deb
+echo 'mysql-apt-config mysql-apt-config/select-server select mysql-8.4-lts' | debconf-set-selections
+dpkg -i mysql-apt-config_0.8.40-1_all.deb
+cat /etc/apt/sources.list.d/mysql.list
+apt update 2>&1 | grep -i mysql
+
+# --- Крок 2. Встановлення MySQL Server
+debconf-set-selections <<'EOF'
+mysql-community-server mysql-community-server/root-pass password Lv-2026DevOps
+mysql-community-server mysql-community-server/re-root-pass password Lv-2026DevOps
+EOF
+apt install -y mysql-server
+mysql --version
+
+# --- Крок 2. Служба mysql
+systemctl enable mysql.service
+systemctl restart mysql.service
+systemctl status mysql.service --no-pager
+
+# --- Крок 2. mysql_secure_installation
+mysql_secure_installation -u root --password='Lv-2026DevOps' --use-default
+
+# --- Крок 2. Користувачі та БД
+mysql -u root --password='Lv-2026DevOps' <<'SQL_CODE'
+CREATE USER 'Lv-2026DevOps'@'localhost' IDENTIFIED BY 'Lv-2026DevOps';
+GRANT ALL PRIVILEGES ON *.* TO 'Lv-2026DevOps'@'localhost';
+
+CREATE USER 'Lv-2026DevOps'@'%' IDENTIFIED BY 'Lv-2026DevOps';
+GRANT ALL PRIVILEGES ON *.* TO 'Lv-2026DevOps'@'%';
+
+CREATE DATABASE opencart CHARACTER SET utf8 COLLATE utf8_bin;
+SHOW DATABASES;
+SQL_CODE
+mysql -u root --password='Lv-2026DevOps' -e "SELECT user, host, plugin FROM mysql.user WHERE user LIKE 'Lv%';"
+
+# --- Крок 3. Apache2
+apt-get install -y apache2 apache2-utils
+systemctl enable apache2
+date_label="$(date +%y%m%d%H%M)"
+cp /etc/apache2/apache2.conf /etc/apache2/apache2.conf-${date_label}
+sed -i 's/AllowOverride None/AllowOverride All/g' /etc/apache2/apache2.conf
+ls /etc/apache2/apache2.conf*
+grep -n 'AllowOverride' /etc/apache2/apache2.conf
+systemctl restart apache2
+systemctl status apache2 --no-pager
+
+# --- Крок 4. Репозиторій PHP (packages.sury.org)
+curl -sSLo /usr/share/keyrings/deb.sury.org-php.gpg https://packages.sury.org/php/apt.gpg
+echo "deb [signed-by=/usr/share/keyrings/deb.sury.org-php.gpg] https://packages.sury.org/php/ $(lsb_release -sc) main" > /etc/apt/sources.list.d/php.list
+cat /etc/apt/sources.list.d/php.list
+apt update 2>&1 | tail -n 3
+apt-cache policy php7.3 | head -n 4
+
+# --- Крок 4. PHP 7.3
+apt install -y php7.3 php7.3-common php7.3-cli
+apt install -y \
+    php7.3-fpm php7.3-opcache php7.3-gd php7.3-mysql php7.3-curl php7.3-intl \
+    php7.3-xsl php7.3-mbstring php7.3-zip php7.3-bcmath php7.3-soap php7.3-ldap \
+    php7.3-odbc php-pear php7.3-xml php7.3-xmlrpc php7.3-snmp php7.3-mcrypt \
+    libapache2-mod-php7.3
+php -v
+php -m | grep -iE 'mysqli|gd|curl|zip|mbstring|mcrypt|opcache' | tr '\n' ' '; echo
+
+# --- Крок 4. FastCGI / PHP-FPM
+a2enmod proxy_fcgi setenvif
+a2enconf php7.3-fpm
+systemctl restart apache2
+systemctl status apache2 --no-pager
+systemctl is-active php7.3-fpm
+apache2ctl -M 2>/dev/null | grep -E 'php|proxy_fcgi|mpm'
+
+# --- Крок 5. OpenCart 3.0.3.8
+cd ~/opencart_install
+wget -c -nv 'https://github.com/opencart/opencart/releases/download/3.0.3.8/opencart-3.0.3.8.zip'
+sha256sum opencart-3.0.3.8.zip; ls -lh opencart-3.0.3.8.zip
+unzip -q opencart-3.0.3.8.zip
+ls
+mv upload /var/www/html/opencart
+cd /var/www/html/opencart/
+cp config-dist.php config.php
+cp ./admin/config-dist.php ./admin/config.php
+chown -R www-data:www-data /var/www/html/opencart
+chmod -R 755 /var/www/html/opencart
+ls -l /var/www/html/opencart
+apt autoremove -y
+
+# --- Крок 6. IP-адреса
+ip address | grep 'inet '
+curl -s -o /dev/null -w 'HTTP %{http_code}\n' http://localhost/opencart/install/index.php
+
+# --- Виправлення: mysql_native_password для PHP 7.3
+grep -n 'mysql_native_password' /etc/mysql/mysql.conf.d/mysqld.cnf || echo 'mysql_native_password=ON' >> /etc/mysql/mysql.conf.d/mysqld.cnf
+tail -n 3 /etc/mysql/mysql.conf.d/mysqld.cnf
+systemctl restart mysql
+mysql -u root --password='Lv-2026DevOps' -e "SELECT plugin_name, plugin_status FROM information_schema.plugins WHERE plugin_name='mysql_native_password';"
+mysql -u root --password='Lv-2026DevOps' <<'SQL_CODE'
+ALTER USER 'Lv-2026DevOps'@'localhost' IDENTIFIED WITH mysql_native_password BY 'Lv-2026DevOps';
+ALTER USER 'Lv-2026DevOps'@'%' IDENTIFIED WITH mysql_native_password BY 'Lv-2026DevOps';
+SELECT user, host, plugin FROM mysql.user WHERE user LIKE 'Lv%';
+SQL_CODE
+php -r '$m = new mysqli("localhost", "Lv-2026DevOps", "Lv-2026DevOps", "opencart"); echo "connect_errno=", $m->connect_errno, ", server ", $m->server_info, PHP_EOL;'
+
+# --- Крок 6. Після веб-інсталяції
+ls /var/www/html/opencart
+rm -rf /var/www/html/opencart/install
+ls /var/www/html/opencart
+grep -E "^define\('(HTTP_SERVER|DB_HOSTNAME|DB_USERNAME|DB_DATABASE|DB_PREFIX)" /var/www/html/opencart/config.php
+mysql -u root --password='Lv-2026DevOps' -e 'SELECT COUNT(*) AS tables_count FROM information_schema.tables WHERE table_schema="opencart";'
+curl -s -o /dev/null -w 'storefront: HTTP %{http_code}\n' http://localhost/opencart/
+systemctl is-active apache2 mysql php7.3-fpm
+
+# --- Веб-майстер OpenCart: пройдено в headless Chrome скриптом opencart_web_install.py

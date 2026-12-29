@@ -1,0 +1,64 @@
+# ЛР3. Журнал команд, виконаних у ВМ Debian 12 (користувач vitalii, група docker)
+
+# --- Підготовка: встановлення Docker Engine
+sudo apt install -y docker.io
+sudo usermod -aG docker vitalii
+
+# --- Завдання 1. Створення структури проєкту
+mkdir -p ~/devops-lab3-docker/public_html
+# (index.html, 404.html та Dockerfile створено в редакторі та скопійовано у ВМ через scp)
+
+# --- Перевірка Docker Engine (встановлено: sudo apt install -y docker.io; sudo usermod -aG docker vitalii)
+docker version --format 'Client {{.Client.Version}} / Server {{.Server.Version}}'
+systemctl is-active docker
+id -nG
+
+# --- Завдання 1. Структура проєкту (файли скопійовано у ВМ через scp)
+cd ~/devops-lab3-docker
+find . -type f | sort
+cat public_html/index.html
+
+# --- Завдання 2. Dockerfile
+cd ~/devops-lab3-docker
+cat Dockerfile
+
+# --- Завдання 3. Збірка образу
+cd ~/devops-lab3-docker
+docker build -t my-apache-alpine:v1 .
+
+# --- Завдання 3. Аналіз розміру образу
+docker pull -q httpd:latest
+docker images
+docker image inspect -f '{{.Size}}' my-apache-alpine:v1 httpd:latest alpine:3.22
+docker history my-apache-alpine:v1
+
+# --- Завдання 3. Запуск контейнера
+cd ~/devops-lab3-docker
+docker run -d -p 8080:80 --name web_server my-apache-alpine:v1
+docker ps
+curl -s http://localhost:8080 | head -n 12
+curl -s -o /dev/null -w 'GET /missing-page -> HTTP %{http_code}\n' http://localhost:8080/missing-page
+
+# --- Завдання 3. Логи контейнера
+docker logs web_server; echo "exit code: $?, lines: $(docker logs web_server 2>&1 | wc -l)"
+docker exec web_server ls -l /var/log/apache2/
+docker exec web_server tail -n 3 /var/log/apache2/access.log
+
+# --- Завдання 4. Bind mount для логів
+cd ~/devops-lab3-docker
+docker run -d -p 8081:80 \
+  -v $(pwd)/host_logs:/var/log/apache2 \
+  --name web_server_mounted my-apache-alpine:v1
+for i in 1 2 3 4 5; do curl -s -o /dev/null -w '%{http_code} ' http://localhost:8081/; done; curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8081/nope.html
+ls -l host_logs
+cat host_logs/access.log
+cat host_logs/error.log
+
+# --- Завдання 4. Інтерактивна сесія в контейнері
+(sleep 2; echo 'ps aux'; sleep 2; echo 'exit') | script -qec 'docker exec -it web_server sh' /dev/null
+
+# --- Завдання 4. Зупинка та видалення контейнерів
+docker stop web_server web_server_mounted
+docker rm web_server web_server_mounted
+docker ps -a
+ls -l ~/devops-lab3-docker/host_logs

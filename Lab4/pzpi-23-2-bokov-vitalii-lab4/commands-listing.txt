@@ -1,0 +1,87 @@
+# ЛР4. Журнал команд. Керуючий вузол – ВМ devops-lab (192.168.56.10, користувач vitalii),
+# цільовий сервер – ВМ web1 (192.168.56.101, користувач deployer)
+
+# Файли проєктів створено в редакторі на хості та скопійовано у ВМ (scp) у ~/devops-lab7-ansible,
+# ~/devops-lab7-terraform
+
+# --- Підготовка керуючого вузла: SSH-ключ, Ansible (apt), Terraform (архів з releases.hashicorp.com, завантажений на хості та скопійований у ВМ)
+chmod 600 ~/.ssh/id_ed25519; ls -l ~/.ssh/
+sudo apt-get install -y -q ansible > /tmp/ansible_install.log 2>&1; tail -n 2 /tmp/ansible_install.log
+cd /tmp && sha256sum -c --ignore-missing terraform_1.17.3_SHA256SUMS
+cd /tmp && unzip -o -q terraform_1.17.3_linux_amd64.zip terraform && sudo install -m 0755 terraform /usr/local/bin/terraform
+ansible --version
+terraform --version
+
+# --- Перевірка SSH-доступу до цільового сервера web1
+ssh -o StrictHostKeyChecking=accept-new -i ~/.ssh/id_ed25519 deployer@192.168.56.101 'hostname; id; cat /etc/debian_version'
+
+# --- Завдання 1. Файли проєкту
+cd ~/devops-lab7-ansible
+find . -type f | sort
+cat inventory.ini
+
+# --- Завдання 1. Ad-hoc ping
+cd ~/devops-lab7-ansible
+ansible all -i inventory.ini -m ping
+
+# --- Завдання 1. Ad-hoc df -h / uname -r
+cd ~/devops-lab7-ansible
+ansible webservers -i inventory.ini -m command -a "df -h"
+ansible webservers -i inventory.ini -m command -a "uname -r"
+
+# --- Завдання 3. Синтаксична перевірка
+cd ~/devops-lab7-ansible
+ansible-playbook -i inventory.ini site.yml --syntax-check
+
+# --- Завдання 3. Сухий прогін (--check)
+cd ~/devops-lab7-ansible
+ansible-playbook -i inventory.ini site.yml --check
+
+# --- Завдання 3. Застосування playbook
+cd ~/devops-lab7-ansible
+ansible-playbook -i inventory.ini site.yml
+
+# --- Завдання 3. Повторний запуск (ідемпотентність)
+cd ~/devops-lab7-ansible
+ansible-playbook -i inventory.ini site.yml
+
+# --- Завдання 3. Перевірка вебсервера
+curl -s http://192.168.56.101; echo
+curl -s http://192.168.56.101/app/
+ansible webservers -i ~/devops-lab7-ansible/inventory.ini -b -m command -a 'docker ps'
+ansible webservers -i ~/devops-lab7-ansible/inventory.ini -m command -a 'systemctl is-active nginx docker'
+
+# --- Завдання 4. terraform init
+cd ~/devops-lab7-terraform
+cat main.tf
+terraform init
+
+# --- Завдання 4. terraform plan
+cd ~/devops-lab7-terraform
+terraform plan -no-color
+
+# --- Завдання 4. Ручне завантаження образу після тайм-ауту Docker Hub
+docker pull nginx:alpine
+docker images nginx
+
+# --- Завдання 4. terraform apply
+cd ~/devops-lab7-terraform
+terraform apply -auto-approve -no-color
+docker ps --filter name=terraform-managed-nginx
+curl -s http://localhost:8082 | grep -i '<title>'
+
+# --- Завдання 4. Аналіз terraform.tfstate
+cd ~/devops-lab7-terraform
+terraform state list
+python3 -c "import json; s=json.load(open('terraform.tfstate')); print('version', s['version'], 'terraform_version', s['terraform_version'], 'serial', s['serial']); [print(r['mode'], r['type'], r['name'], r['instances'][0]['attributes'].get('id','')[:20]) for r in s['resources']]"
+terraform show -no-color | head -n 40
+
+# --- Завдання 4. Повторний terraform plan
+cd ~/devops-lab7-terraform
+terraform plan -no-color | tail -n 3
+
+# --- Завдання 4. terraform destroy
+cd ~/devops-lab7-terraform
+terraform destroy -auto-approve -no-color
+docker ps -a --filter name=terraform-managed-nginx
+docker network ls --filter name=terraform-lab-net

@@ -1,0 +1,19 @@
+# {{ ansible_managed }}
+server {
+    listen {{ server_port }} default_server;
+    server_name {{ app_domain }};
+
+    location / {
+        add_header Content-Type text/html;
+        return 200 '<h1>Configured via Ansible IaC! Domain: {{ app_domain }}</h1><p>Host: {{ inventory_hostname }} ({{ ansible_default_ipv4.address | default("n/a") }})</p>';
+    }
+
+    # Reverse proxy до контейнера застосунку, запущеного Ansible
+    location /app/ {
+        proxy_pass http://127.0.0.1:{{ backend_port }}/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}

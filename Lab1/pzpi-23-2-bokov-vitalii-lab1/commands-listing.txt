@@ -1,0 +1,91 @@
+# ЛР1. Журнал команд, виконаних у ВМ Debian 12 (користувач vitalii, хост devops-lab)
+
+# --- Перевірка середовища
+cat /etc/os-release | head -4
+uname -r
+whoami; hostname; pwd
+
+# --- 1. Структура каталогів
+mkdir -p ~/devops_lab/{app,logs,config}
+ls -l ~/devops_lab
+
+# --- Файл app.conf
+cat > ~/devops_lab/config/app.conf << 'EOF'
+ENVIRONMENT=production
+PORT=8080
+LOG_LEVEL=debug
+MAX_CONNECTIONS=100
+EOF
+cat ~/devops_lab/config/app.conf
+
+# --- Пошук рядків grep
+grep -E 'debug|production' ~/devops_lab/config/app.conf
+grep -n -e debug -e production ~/devops_lab/config/app.conf
+
+# --- Копіювання та символьне посилання
+cp ~/devops_lab/config/app.conf ~/devops_lab/app/app.conf.bak
+ls -l ~/devops_lab/app
+touch ~/devops_lab/logs/app.log
+ln -s ~/devops_lab/logs/app.log ~/devops_lab/app.log
+ls -l ~/devops_lab
+readlink -f ~/devops_lab/app.log
+
+# --- 2. Група та користувач
+sudo groupadd --system devops_team
+getent group devops_team
+sudo useradd -m -s /bin/bash devuser
+sudo usermod -aG devops_team devuser
+id devuser
+getent passwd devuser
+ls -ld /home/devuser
+
+# --- Передача володіння
+sudo chown -R devuser:devops_team ~/devops_lab
+sudo ls -lR ~/devops_lab
+
+# --- Права доступу (числова та символьна форма)
+sudo chmod 750 ~/devops_lab
+stat -c '%A %a %U:%G %n' ~/devops_lab
+sudo chmod u=rwx,g=rx,o= ~/devops_lab
+stat -c '%A %a %U:%G %n' ~/devops_lab
+ls ~/devops_lab
+sudo -u devuser ls ~/devops_lab
+
+# --- 3. Фоновий процес
+sudo -u devuser nohup bash -c 'while true; do date "+%F %T" >> /home/vitalii/devops_lab/logs/timestamp.log; sleep 5; done' > /dev/null 2>&1 &
+sleep 1; echo "PID of sudo wrapper: $!"
+
+# --- Пошук PID
+pgrep -u devuser -af 'timestamp.log'
+ps auxww | grep '[t]imestamp.log'
+sudo tail -n 5 ~/devops_lab/logs/timestamp.log
+
+# --- top, сортування за %MEM
+top -b -n 1 -o %MEM | head -n 22
+
+# --- Завершення процесу сигналами
+PID=$(pgrep -u devuser -f 'timestamp.log'); echo "PID=$PID"
+sudo kill -15 $PID
+sleep 1; ps -p $PID -o pid,stat,cmd || echo 'process not found: terminated by SIGTERM'
+pgrep -u devuser -af 'timestamp.log' || echo 'no matching processes'
+bash -c 'trap "" TERM; while true; do sleep 1; done' &
+P2=$!; sleep 1; kill -15 $P2; sleep 1; ps -p $P2 -o pid,stat,cmd
+kill -9 $P2; sleep 1; ps -p $P2 -o pid,stat,cmd || echo 'process killed by SIGKILL'
+
+# --- 4. Журнал служби SSH
+sudo journalctl -u ssh --no-pager | grep -E 'Accepted|Disconnected|Server listening' | tail -n 20
+
+# --- Журнал помилок
+sudo journalctl -p err -b --no-pager | tail -n 20
+
+# --- Підрахунок *.conf у /etc
+sudo find /etc -type f -name '*.conf' | wc -l
+find /etc -maxdepth 1 -type f -name '*.conf' | wc -l
+sudo find /etc -type f -name '*.conf' | head -n 10
+
+# --- Перевірки до контрольних запитань
+cd /tmp && umask 027 && touch umask_test.txt && mkdir -p umask_dir && stat -c '%a %A %n' umask_test.txt umask_dir
+ls /etc/hostname /nonexistent > /tmp/both.log 2>&1; cat /tmp/both.log
+echo 'hard link demo' > /tmp/orig.txt && ln /tmp/orig.txt /tmp/hard.txt && ln -s /tmp/orig.txt /tmp/soft.txt
+ls -li /tmp/orig.txt /tmp/hard.txt /tmp/soft.txt
+rm /tmp/orig.txt; cat /tmp/hard.txt; cat /tmp/soft.txt

@@ -1,0 +1,408 @@
+МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ
+     ХАРКІВСЬКИЙ НАЦІОНАЛЬНИЙ УНІВЕРСИТЕТ РАДІОЕЛЕКТРОНІКИ
+
+     Кафедра програмної інженерії
+
+     ЗВІТ
+     з лабораторної роботи № 4
+     з дисципліни «Технології DevOps»
+     на тему: «Автоматизація конфігурації Linux-сервера та управління інфраструктурою за допомогою Ansible та Terraform»
+
+     Виконав: ст. гр. ПЗПІ-23-2 Боков Віталій
+     Перевірив: ст. викладач кафедри ПІ Сокорчук Ігор Петрович
+
+     Харків 2026
+
+1 ІСТОРІЯ ЗМІН
+
+     Зміни у звіті наведено у табл. 1.1.
+     Таблиця 1.1 – Історія змін звіту
+№ | Дата | Версія звіту | Опис змін та виправлень
+1 | 12.12.2026 | 1 | Створено розділ «Завдання»; Створено розділ «Теоретичні відомості»; Створено розділ «Опис виконаної роботи»; Створено розділ «Відповіді на контрольні запитання»; Створено розділ «Висновки»; Створено додатки А, Б та В
+2 | 29.12.2026 | 2 | Виправлено номер групи; Оновлено додаток А
+
+2 ЗАВДАННЯ
+
+     Мета роботи – засвоїти концепції Infrastructure as Code (IaC) і Configuration Management, навчитися описувати декларативні сценарії розгортання та налаштування Linux-серверів за допомогою Ansible і Terraform, автоматизувати встановлення системного ПЗ (Docker Engine, Nginx), керувати конфігураційними файлами, службами systemd та змінними в безагентному середовищі.
+     Відповідно до методичних вказівок необхідно:
+     – створити проєкт ~/devops-lab7-ansible з інвентарним файлом inventory.ini, перевірити доступність вузлів ad-hoc командами ping і df -h;
+     – написати playbook site.yml, який оновлює кеш apt, встановлює curl, git, htop, ca-certificates, Docker Engine і Docker Compose, налаштовує Nginx як reverse proxy з шаблону Jinja2 templates/nginx.conf.j2;
+     – виконати синтаксичну перевірку, сухий прогін --check, реальне застосування та повторний запуск для перевірки ідемпотентності (changed=0), перевірити сторінку сервера;
+     – (додатково) описати в ~/devops-lab7-terraform/main.tf ресурси провайдера Docker, виконати terraform init, plan, apply, проаналізувати terraform.tfstate і згорнути інфраструктуру terraform destroy;
+     – оформити звіт і підготувати відеозапис презентації роботи.
+
+3 ТЕОРЕТИЧНІ ВІДОМОСТІ
+
+     Infrastructure as Code – підхід, за якого сервери, мережі та інші ресурси описуються машинно-зчитуваними файлами, що зберігаються в системі контролю версій, перевіряються та застосовуються автоматично, а не налаштовуються вручну [1, 4].
+     Terraform (HashiCorp) – декларативний інструмент створення інфраструктури (provisioning): користувач описує бажаний стан ресурсів мовою HCL, Terraform порівнює його з фактичним станом, збереженим у terraform.tfstate, будує план і через провайдери (AWS, Docker тощо) створює, змінює або видаляє ресурси [1, 5].
+     Ansible (Red Hat) – інструмент керування конфігурацією: з керуючого вузла (control node) він підключається до керованих вузлів (managed nodes) по SSH, без встановлення агентів, і виконує модулі (apt, service, template, docker_container). Перелік вузлів задає інвентар, послідовність дій – playbook у форматі YAML; обробники (handlers) виконуються лише тоді, коли задача, що їх викликає, внесла зміни [2, 3].
+     Ідемпотентність – властивість операції приводити систему до того самого стану незалежно від кількості повторних запусків. Модулі Ansible і ресурси Terraform спершу перевіряють поточний стан і вносять зміни лише за розбіжності з описаним.
+
+4 ОПИС ВИКОНАНОЇ РОБОТИ
+
+     Методичка передбачає дві машини Linux, з’єднані мережею, і SSH-ключі. Для цього в портативному QEMU на хості з Windows 11 було запущено дві ВМ Debian 12 з офіційного хмарного образу, налаштовані через cloud-init (скрипти – у каталозі vm репозиторію):
+     – devops-lab (192.168.56.10, 6 ГБ ОЗП, користувач vitalii) – керуючий вузол з Ansible 2.14 (пакет Debian) і Terraform 1.17.3, а також Docker Engine з ЛР3, яким керує Terraform;
+     – web1 (192.168.56.101, 2 ГБ ОЗП, користувач deployer з sudo без пароля) – цільовий сервер, на якому спочатку не було ні Docker, ні Nginx.
+     Машини з’єднано окремою внутрішньою мережею 192.168.56.0/24 (мережевий бекенд QEMU socket), кожна має також NAT-інтерфейс для доступу до Інтернету. Порт 80 машини web1 проброшено на порт 8184 хоста, порт 8082 машини devops-lab – на порт 8183. Публічний ключ ED25519 було додано обом користувачам під час створення ВМ, закритий ключ скопійовано на керуючий вузол у ~/.ssh/id_ed25519 (рис. 4.1). Архів Terraform завантажено на хості з releases.hashicorp.com і скопійовано у ВМ, його контрольну суму перевірено за офіційним файлом SHA256SUMS. Повний журнал команд наведено в додатку В.
+
+Рисунок 4.1 – Результат підготовки керуючого вузла та перевірки SSH-доступу до web1
+
+     4.1 Підготовка інвентарю та перевірка зв’язку
+
+     У проєкті ~/devops-lab7-ansible створено інвентар з групою webservers, вузлом web1, параметрами підключення та інтерпретатором Python. Додатково створено ansible.cfg, який вимикає інтерактивне підтвердження ключа хоста. Структуру проєкту та вміст inventory.ini показано на рис. 4.2.
+
+Рисунок 4.2 – Результат перегляду файлів проєкту Ansible та інвентарю
+
+     Модуль ping підключився до web1 по SSH, перевірив наявність Python і повернув pong зі статусом SUCCESS (рис. 4.3). Модуль command виконав df -h і uname -r: на web1 зайнято 1011 МБ з 9,7 ГБ кореневого розділу, ядро – 6.1.0-58-amd64. Статус CHANGED для command є типовим – Ansible не може знати, чи змінює довільна команда систему.
+
+Рисунок 4.3 – Результат виконання ad-hoc команд ping, df -h та uname -r
+
+     4.2 Написання Ansible Playbook
+
+     Playbook site.yml (лістинг 4.1) побудовано на основі прикладу з методички і доповнено так, щоб Nginx справді працював як reverse proxy:
+     – задачу оновлення кешу apt винесено окремо з cache_valid_time: 3600 (повторний запуск не оновлює кеш, тому не дає змін) і check_mode: no, бо без індексу пакетів сухий прогін на чистому сервері не знаходить пакети;
+     – встановлюються docker.io, docker-compose і python3-docker (бібліотека, потрібна модулю community.docker.docker_container), служба docker вмикається, deployer додається до групи docker;
+     – модуль docker_container запускає контейнер застосунку backend з образу traefik/whoami, опублікований лише на 127.0.0.1:8080, тобто доступний ззовні тільки через Nginx;
+     – шаблон Nginx розгортається модулем template, а обробник Reload Nginx перезавантажує службу лише при зміні конфігурації;
+     – задачам, що залежать від ще не встановлених пакетів, задано ignore_errors: "{{ ansible_check_mode }}", щоб помилки ігнорувалися лише в режимі --check.
+     Лістинг 4.1 – Файл site.yml
+---
+- name: Configure Production Web Server
+  hosts: webservers
+  become: yes
+  vars:
+    server_port: 80
+    app_domain: "devops-lab.local"
+    backend_image: "traefik/whoami:latest"
+    backend_port: 8080
+
+  tasks:
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+      check_mode: no   # оновлення індексу потрібне й у режимі --check, інакше пакети не знайдуться
+
+    - name: Install base packages
+      apt:
+        name:
+          - curl
+          - git
+          - htop
+          - ca-certificates
+          - nginx
+        state: present
+
+    - name: Install Docker Engine, Docker Compose and Python SDK for Docker
+      apt:
+        name:
+          - docker.io
+          - docker-compose
+          - python3-docker
+        state: present
+
+    - name: Ensure Docker service is started and enabled
+      service:
+        name: docker
+        state: started
+        enabled: yes
+      ignore_errors: "{{ ansible_check_mode }}"
+
+    - name: Allow deployer to use Docker without sudo
+      user:
+        name: "{{ ansible_user }}"
+        groups: docker
+        append: yes
+      ignore_errors: "{{ ansible_check_mode }}"
+
+    - name: Run backend application container
+      community.docker.docker_container:
+        name: backend
+        image: "{{ backend_image }}"
+        state: started
+        restart_policy: unless-stopped
+        published_ports:
+          - "127.0.0.1:{{ backend_port }}:80"
+      ignore_errors: "{{ ansible_check_mode }}"
+
+    - name: Ensure Nginx service is started and enabled
+      service:
+        name: nginx
+        state: started
+        enabled: yes
+      ignore_errors: "{{ ansible_check_mode }}"
+
+    - name: Deploy custom Nginx configuration template
+      template:
+        src: templates/nginx.conf.j2
+        dest: /etc/nginx/sites-available/default
+        mode: '0644'
+      notify: Reload Nginx
+      ignore_errors: "{{ ansible_check_mode }}"
+
+  handlers:
+    - name: Reload Nginx
+      service:
+        name: nginx
+        state: reloaded
+      ignore_errors: "{{ ansible_check_mode }}"
+
+     Шаблон templates/nginx.conf.j2 (лістинг 4.2) підставляє змінні server_port, app_domain, backend_port, а також факти Ansible (ім’я вузла та IPv4-адресу). Локація / повертає сторінку з методички, локація /app/ проксіює запити до контейнера, передаючи заголовки X-Real-IP і X-Forwarded-*.
+     Лістинг 4.2 – Файл templates/nginx.conf.j2
+# {{ ansible_managed }}
+server {
+    listen {{ server_port }} default_server;
+    server_name {{ app_domain }};
+
+    location / {
+        add_header Content-Type text/html;
+        return 200 '<h1>Configured via Ansible IaC! Domain: {{ app_domain }}</h1><p>Host: {{ inventory_hostname }} ({{ ansible_default_ipv4.address | default("n/a") }})</p>';
+    }
+
+    # Reverse proxy до контейнера застосунку, запущеного Ansible
+    location /app/ {
+        proxy_pass http://127.0.0.1:{{ backend_port }}/;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+
+     4.3 Валідація, запуск та перевірка ідемпотентності
+
+     Синтаксична перевірка --syntax-check помилок не виявила. Сухий прогін --check показав, які задачі внесли б зміни: встановлення базових пакетів і Docker та розгортання шаблону – changed. Задачі керування службами docker і nginx, групою docker і контейнером у режимі симуляції завершилися помилками, які проігноровано (ignored=5): пакети фактично не встановлювалися, тож служб, групи та сокета Docker ще не існує (рис. 4.4).
+
+Рисунок 4.4 – Результат синтаксичної перевірки та сухого прогону playbook
+
+     Під час реального запуску (рис. 4.5) кеш apt уже був актуальним після сухого прогону (ok), а шість задач внесли зміни: встановлено пакети, deployer додано до групи docker, запущено контейнер, розгорнуто шаблон і, як наслідок, виконано обробник Reload Nginx. Підсумок: ok=10 changed=6 failed=0.
+
+Рисунок 4.5 – Результат первинного запуску ansible-playbook
+
+     Повторний запуск тієї самої команди завершився з changed=0 (рис. 4.6): усі задачі мають статус ok, обробник не викликався, бо шаблон не змінився. Це підтверджує ідемпотентність сценарію.
+
+Рисунок 4.6 – Результат повторного запуску ansible-playbook (перевірка ідемпотентності)
+
+     curl http://192.168.56.101 з керуючого вузла повернув сторінку, згенеровану з шаблону, з доменом devops-lab.local та ім’ям вузла web1. Запит до /app/ пройшов через Nginx до контейнера whoami: у відповіді видно заголовки X-Forwarded-For і X-Real-Ip з адресою керуючого вузла 192.168.56.10, які додав Nginx. Ad-hoc команди показали, що контейнер backend працює, а служби nginx і docker активні (рис. 4.7).
+
+Рисунок 4.7 – Результат перевірки вебсервера та reverse proxy через curl
+
+     Ті самі сторінки, відкриті в Google Chrome (headless) з хоста через проброшений порт, показано на рис. 4.8 і 4.9; у другому випадку адреса клієнта – 10.0.2.2, шлюз NAT QEMU.
+
+Рисунок 4.8 – Сторінка web1, згенерована з шаблону Ansible (http://localhost:8184/)
+
+Рисунок 4.9 – Відповідь контейнера backend через reverse proxy Nginx (http://localhost:8184/app/)
+
+     4.4 Базовий опис інфраструктури в Terraform
+
+     У каталозі ~/devops-lab7-terraform створено main.tf (лістинг 4.3) з провайдером kreuzwerker/docker. Порівняно з прикладом методички додано ресурс мережі docker_network, до якої під’єднано контейнер, і вихідні значення container_id та url. Провайдер працює з локальним Docker Engine керуючого вузла через сокет /var/run/docker.sock.
+     Лістинг 4.3 – Файл main.tf
+terraform {
+  required_providers {
+    docker = {
+      source  = "kreuzwerker/docker"
+      version = "~> 3.0.0"
+    }
+  }
+}
+
+provider "docker" {}
+
+resource "docker_network" "lab" {
+  name = "terraform-lab-net"
+}
+
+resource "docker_image" "nginx" {
+  name         = "nginx:alpine"
+  keep_locally = false
+}
+
+resource "docker_container" "nginx" {
+  image = docker_image.nginx.image_id
+  name  = "terraform-managed-nginx"
+
+  ports {
+    internal = 80
+    external = 8082
+  }
+
+  networks_advanced {
+    name = docker_network.lab.id
+  }
+}
+
+output "container_id" {
+  value = docker_container.nginx.id
+}
+
+output "url" {
+  value = "http://localhost:${docker_container.nginx.ports[0].external}"
+}
+
+     terraform init знайшов у реєстрі версію провайдера, що відповідає обмеженню ~> 3.0.0, встановив kreuzwerker/docker v3.0.2 і створив файл блокування .terraform.lock.hcl (рис. 4.10).
+
+Рисунок 4.10 – Результат виконання команди terraform init
+
+     terraform plan (рис. 4.11) показав план створення трьох ресурсів – мережі, образу nginx:alpine і контейнера з публікацією порту 8082; значення, відомі лише після створення, позначено known after apply.
+
+Рисунок 4.11 – Результат виконання команди terraform plan
+
+     Перша спроба terraform apply створила мережу, але не змогла завантажити образ: Docker Hub не відповів через повільний канал ВМ («TLS handshake timeout»); вивід другої спроби, що також завершилася помилкою «unable to find or pull image», показано на рис. 4.12. Мережа при цьому вже потрапила до файлу стану, тому Terraform не намагався створювати її знову.
+
+Рисунок 4.12 – Результат невдалої спроби terraform apply
+
+     Образ було завантажено вручну командою docker pull nginx:alpine (повторний виклик під час запису журналу показав «Image is up to date»). Після цього terraform apply знайшов образ локально і створив два ресурси, що залишалися, – образ і контейнер; контейнер працює з публікацією 0.0.0.0:8082->80/tcp і віддає стандартну сторінку «Welcome to nginx!» (рис. 4.13).
+
+Рисунок 4.13 – Результат виконання команди terraform apply
+
+     Сторінку Nginx, відкриту з хоста через проброшений порт, показано на рис. 4.14.
+
+Рисунок 4.14 – Сторінка контейнера terraform-managed-nginx (http://localhost:8183/)
+
+     Файл terraform.tfstate – JSON-документ формату версії 4, у якому записано версію Terraform (1.17.3), порядковий номер стану serial, вихідні значення та всі керовані ресурси з повними атрибутами, отриманими від Docker: ідентифікатори контейнера, образу й мережі, IP-адресу контейнера 172.18.0.2, команду запуску, відображення портів тощо (рис. 4.15). Саме за цими даними Terraform співставляє конфігурацію з реальними об’єктами, тому повторний terraform plan повідомив «No changes».
+
+Рисунок 4.15 – Результат аналізу файлу стану terraform.tfstate
+
+     terraform destroy видалив усі три ресурси у зворотному порядку залежностей: спочатку контейнер, потім образ і мережу; перевірка docker ps -a і docker network ls підтвердила їх відсутність (рис. 4.16).
+
+Рисунок 4.16 – Результат виконання команди terraform destroy
+
+5 ВІДПОВІДІ НА КОНТРОЛЬНІ ЗАПИТАННЯ
+
+     1. У чому полягає фундаментальна відмінність підходів Infrastructure as Code (IaC) та Configuration Management?
+     IaC у вузькому сенсі (provisioning) відповідає за створення й видалення самих ресурсів – віртуальних машин, мереж, балансувальників, контейнерів; інструмент (Terraform) зберігає стан і керує життєвим циклом ресурсу. Configuration Management (Ansible) працює з уже наявними серверами: встановлює пакети, змінює файли конфігурації, керує службами й користувачами. На практиці їх поєднують: Terraform створює сервер, Ansible його налаштовує; у роботі це показано на прикладі контейнера Nginx (Terraform) і сервера web1 (Ansible).
+     2. Поясніть поняття ідемпотентності у DevOps. Чому вона є важливою при автоматизації конфігурування систем?
+     Ідемпотентна операція при повторному виконанні дає той самий результат і не вносить додаткових змін. Завдяки цьому сценарій можна безпечно запускати багато разів: для виправлення дрейфу конфігурації, після частково невдалого запуску, за розкладом у CI/CD, без дублювання рядків у файлах чи зайвих перезапусків служб. У роботі повторний запуск playbook дав changed=0, а повторний terraform plan – «No changes».
+     3. Чим відрізняється безагентна (agentless) архітектура Ansible від агентних систем (наприклад, Puppet або Chef)?
+     Ansible не потребує встановлення постійного агента: він підключається до вузла по SSH, тимчасово копіює модуль на Python, виконує його й видаляє, тому достатньо SSH-доступу та Python, як на web1. Модель push – зміни ініціює керуючий вузол. У Puppet і Chef на кожному вузлі працює агент-демон, який періодично звертається до сервера, завантажує каталог конфігурації та застосовує його (модель pull); це потребує сервера, сертифікатів і підтримки агентів, але зручно для тисяч вузлів і постійного контролю дрейфу.
+     4. Що таке Ansible Handlers і в яких випадках вони викликаються під час виконання Playbook?
+     Handler – задача, яка виконується лише за сповіщенням notify від іншої задачі і лише тоді, коли та задача отримала статус changed. Обробники запускаються один раз наприкінці play (або за meta: flush_handlers), навіть якщо їх сповістили кілька задач. Типове використання – перезапуск чи перезавантаження служби після зміни конфігурації: у роботі Reload Nginx виконався при першому розгортанні шаблону й не виконувався при повторному запуску.
+     5. Яка призначення файлу terraform.tfstate у Terraform і чому його потрібно захищати та зберігати в надійному віддаленому сховищі при командній розробці?
+     Файл стану зв’язує ресурси з конфігурації з реальними об’єктами (ідентифікатори, атрибути, залежності), дозволяє будувати план змін, видаляти ресурси та кешує атрибути. Він може містити секрети (паролі, ключі, токени) у відкритому вигляді, тому його не можна публікувати в репозиторії. При командній роботі всі мають працювати з одним актуальним станом, а одночасні зміни потрібно блокувати, тому стан зберігають у віддаленому бекенді (S3 з DynamoDB-блокуванням, Terraform Cloud, GCS) із шифруванням, версіонуванням і контролем доступу; втрата або розбіжність стану призводить до дублювання чи втрати керування ресурсами.
+
+ВИСНОВКИ
+
+     У ході роботи з керуючого вузла Debian 12 за допомогою Ansible повністю налаштовано другий сервер без ручного входу на нього: встановлено базові пакети, Docker Engine і Docker Compose, запущено контейнер застосунку та розгорнуто Nginx як reverse proxy з шаблону Jinja2. Сухий прогін показав очікувані зміни, первинний запуск – changed=6, повторний – changed=0, що підтверджує ідемпотентність; робота проксі перевірена через curl і браузер.
+     За допомогою Terraform з провайдером Docker описано, створено, проаналізовано через файл стану та згорнуто інфраструктуру з мережі, образу й контейнера Nginx. Збій завантаження образу показав, що Terraform зберігає частково створені ресурси у стані й під час наступного apply доводить інфраструктуру до описаного стану.
+
+ВИКОРИСТАНІ ДЖЕРЕЛА
+
+     1. Brikman Y. Terraform : Up & Running : Writing Infrastructure as Code. 3rd ed. Sebastopol : O’Reilly Media, 2022. 420 p.
+     2. Hochstein L., Moser R. Ansible : Up and Running. 3rd ed. Sebastopol : O’Reilly Media, 2022. 440 p.
+     3. Ansible Community Documentation. URL: https://docs.ansible.com/ansible/latest/index.html (дата звернення: 12.12.2026).
+     4. Geerling J. Ansible for DevOps. Leanpub, 2020. URL: https://www.ansiblefordevops.com/ (дата звернення: 12.12.2026).
+     5. HashiCorp Terraform Documentation. URL: https://developer.hashicorp.com/terraform/docs (дата звернення: 12.12.2026).
+
+ДОДАТОК А
+Відеозапис
+
+     До цієї версії звіту відеозапис не додано.
+
+ДОДАТОК Б
+Конфігураційні файли
+
+     Повний вміст інвентарного файлу та конфігурації Ansible (site.yml, nginx.conf.j2 і main.tf наведено в лістингах 4.1–4.3).
+     Файл devops-lab7-ansible/inventory.ini
+[webservers]
+web1 ansible_host=192.168.56.101 ansible_user=deployer ansible_ssh_private_key_file=~/.ssh/id_ed25519
+
+[all:vars]
+ansible_python_interpreter=/usr/bin/python3
+
+     Файл devops-lab7-ansible/ansible.cfg
+[defaults]
+inventory = inventory.ini
+host_key_checking = False
+stdout_callback = default
+
+ДОДАТОК В
+Журнал команд
+
+     Повний перелік команд (файл commands-listing.txt каталогу pzpi-23-2-bokov-vitalii-lab4).
+# ЛР4. Журнал команд. Керуючий вузол – ВМ devops-lab (192.168.56.10, користувач vitalii),
+# цільовий сервер – ВМ web1 (192.168.56.101, користувач deployer)
+
+# Файли проєктів створено в редакторі на хості та скопійовано у ВМ (scp) у ~/devops-lab7-ansible,
+# ~/devops-lab7-terraform
+
+# --- Підготовка керуючого вузла: SSH-ключ, Ansible (apt), Terraform (архів з releases.hashicorp.com, завантажений на хості та скопійований у ВМ)
+chmod 600 ~/.ssh/id_ed25519; ls -l ~/.ssh/
+sudo apt-get install -y -q ansible > /tmp/ansible_install.log 2>&1; tail -n 2 /tmp/ansible_install.log
+cd /tmp && sha256sum -c --ignore-missing terraform_1.17.3_SHA256SUMS
+cd /tmp && unzip -o -q terraform_1.17.3_linux_amd64.zip terraform && sudo install -m 0755 terraform /usr/local/bin/terraform
+ansible --version
+terraform --version
+
+# --- Перевірка SSH-доступу до цільового сервера web1
+ssh -o StrictHostKeyChecking=accept-new -i ~/.ssh/id_ed25519 deployer@192.168.56.101 'hostname; id; cat /etc/debian_version'
+
+# --- Завдання 1. Файли проєкту
+cd ~/devops-lab7-ansible
+find . -type f | sort
+cat inventory.ini
+
+# --- Завдання 1. Ad-hoc ping
+cd ~/devops-lab7-ansible
+ansible all -i inventory.ini -m ping
+
+# --- Завдання 1. Ad-hoc df -h / uname -r
+cd ~/devops-lab7-ansible
+ansible webservers -i inventory.ini -m command -a "df -h"
+ansible webservers -i inventory.ini -m command -a "uname -r"
+
+# --- Завдання 3. Синтаксична перевірка
+cd ~/devops-lab7-ansible
+ansible-playbook -i inventory.ini site.yml --syntax-check
+
+# --- Завдання 3. Сухий прогін (--check)
+cd ~/devops-lab7-ansible
+ansible-playbook -i inventory.ini site.yml --check
+
+# --- Завдання 3. Застосування playbook
+cd ~/devops-lab7-ansible
+ansible-playbook -i inventory.ini site.yml
+
+# --- Завдання 3. Повторний запуск (ідемпотентність)
+cd ~/devops-lab7-ansible
+ansible-playbook -i inventory.ini site.yml
+
+# --- Завдання 3. Перевірка вебсервера
+curl -s http://192.168.56.101; echo
+curl -s http://192.168.56.101/app/
+ansible webservers -i ~/devops-lab7-ansible/inventory.ini -b -m command -a 'docker ps'
+ansible webservers -i ~/devops-lab7-ansible/inventory.ini -m command -a 'systemctl is-active nginx docker'
+
+# --- Завдання 4. terraform init
+cd ~/devops-lab7-terraform
+cat main.tf
+terraform init
+
+# --- Завдання 4. terraform plan
+cd ~/devops-lab7-terraform
+terraform plan -no-color
+
+# --- Завдання 4. Ручне завантаження образу після тайм-ауту Docker Hub
+docker pull nginx:alpine
+docker images nginx
+
+# --- Завдання 4. terraform apply
+cd ~/devops-lab7-terraform
+terraform apply -auto-approve -no-color
+docker ps --filter name=terraform-managed-nginx
+curl -s http://localhost:8082 | grep -i '<title>'
+
+# --- Завдання 4. Аналіз terraform.tfstate
+cd ~/devops-lab7-terraform
+terraform state list
+python3 -c "import json; s=json.load(open('terraform.tfstate')); print('version', s['version'], 'terraform_version', s['terraform_version'], 'serial', s['serial']); [print(r['mode'], r['type'], r['name'], r['instances'][0]['attributes'].get('id','')[:20]) for r in s['resources']]"
+terraform show -no-color | head -n 40
+
+# --- Завдання 4. Повторний terraform plan
+cd ~/devops-lab7-terraform
+terraform plan -no-color | tail -n 3
+
+# --- Завдання 4. terraform destroy
+cd ~/devops-lab7-terraform
+terraform destroy -auto-approve -no-color
+docker ps -a --filter name=terraform-managed-nginx
+docker network ls --filter name=terraform-lab-net
