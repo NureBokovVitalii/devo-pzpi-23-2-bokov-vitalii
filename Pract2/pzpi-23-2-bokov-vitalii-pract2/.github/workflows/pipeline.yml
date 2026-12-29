@@ -1,0 +1,151 @@
+name: CI/CD
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/shop
+
+jobs:
+  quality:
+    name: Lint, tests, SonarQube
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: shop_test
+          POSTGRES_USER: shop
+          POSTGRES_PASSWORD: ci-only
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U shop" --health-interval 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    env:
+      DB_CONNECTION: pgsql
+      DB_HOST: 127.0.0.1
+      DB_DATABASE: shop_test
+      DB_USERNAME: shop
+      DB_PASSWORD: ci-only
+      REDIS_HOST: 127.0.0.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: pdo_pgsql, redis
+          coverage: xdebug
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-interaction
+      - name: Lint (Laravel Pint)
+        run: vendor/bin/pint --test
+      - name: Check migrations for blocking operations
+        run: bash ../scripts/check-migrations.sh database/migrations
+      - name: Unit and feature tests
+        run: |
+          cp .env.example .env
+          php artisan key:generate
+          php artisan migrate --force
+          php artisan test --coverage-clover coverage.xml
+      - name: Static analysis (SonarQube)
+        uses: SonarSource/sonarqube-scan-action@v5
+        with:
+          projectBaseDir: app
+          args: >-
+            -Dsonar.projectKey=shop
+            -Dsonar.sources=app,routes,database
+            -Dsonar.tests=tests
+            -Dsonar.php.coverage.reportPaths=coverage.xml
+            -Dsonar.qualitygate.wait=true
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+
+  package:
+    name: Build and push image
+    needs: quality
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: app
+          push: true
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          build-args: APP_VERSION=${{ github.sha }}
+
+  staging:
+    name: Staging deploy and integration tests
+    needs: package
+    runs-on: ubuntu-latest
+    environment: staging
+    concurrency: staging
+    env:
+      SSH_HOST: ${{ vars.SSH_HOST }}
+      SSH_USER: ${{ vars.SSH_USER }}
+      APP_URL: ${{ vars.APP_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          install -m 600 /dev/null ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ vars.SSH_KNOWN_HOSTS }}
+      - name: Deploy (Blue-Green, short observation)
+        run: |
+          # shellcheck disable=SC2029  # тег образу навмисно підставляється на боці CI
+          ssh "$SSH_USER@$SSH_HOST" "CHECKS=3 /opt/shop/deploy.sh $IMAGE:$GITHUB_SHA"
+      - name: Integration tests
+        run: bash scripts/integration-tests.sh "$APP_URL" "$GITHUB_SHA"
+
+  production:
+    name: Production deploy (Blue-Green)
+    needs: staging
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency: production
+    env:
+      SSH_HOST: ${{ vars.SSH_HOST }}
+      SSH_USER: ${{ vars.SSH_USER }}
+      APP_URL: ${{ vars.APP_URL }}
+    steps:
+      - name: Configure SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          install -m 600 /dev/null ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ vars.SSH_KNOWN_HOSTS }}
+      - name: Deploy, observe 5 minutes, roll back on failure
+        run: |
+          # shellcheck disable=SC2029  # тег образу навмисно підставляється на боці CI
+          ssh "$SSH_USER@$SSH_HOST" "/opt/shop/deploy.sh $IMAGE:$GITHUB_SHA"
+      - name: External health check
+        run: curl -fsS --retry 5 --retry-delay 3 "$APP_URL/health/ready"

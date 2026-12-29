@@ -1,0 +1,132 @@
+МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ
+ХАРКІВСЬКИЙ НАЦІОНАЛЬНИЙ УНІВЕРСИТЕТ РАДІОЕЛЕКТРОНІКИ
+Кафедра програмної інженерії
+ЗВІТ
+з практичної роботи № 1
+з дисципліни «Технології DevOps»
+на тему: «Командна робота з Git: Trunk-Based Development, гілки, злиття та вирішення конфліктів»
+Виконав:
+ст. гр. ПЗПІ-23-2
+Боков Віталій | Перевірив:
+ст. викладач кафедри ПІ
+Сокорчук Ігор Петрович
+
+Харків 2026
+1 ІСТОРІЯ ЗМІН
+Таблиця 1.1 – Історія змін звіту
+№ | Дата | Версія звіту | Опис змін та виправлень
+1 | 28.12.2026 | 1 | Створено розділ «Завдання», опис роботи, висновки, додатки А і Б
+
+2 ЗАВДАННЯ
+Мета роботи — набути практичних навичок командної розробки з системою контролю версій Git за моделлю Trunk-Based Development: створити локальний і віддалений репозиторії, працювати з короткоживучими гілками, змоделювати та розв’язати конфлікт злиття, оформити Pull Request і виконати рецензування змін.
+У роботі потрібно було:
+– налаштувати локальний і віддалений Git-репозиторії;
+– реалізувати невеликий скрипт Python і розширити його в окремій гілці;
+– продемонструвати конфлікт злиття у спільному конфігураційному файлі та вирішити його;
+– створити гілку з оптимізацією, відкрити Pull Request і злити його в main;
+– оформити звіт за ДСТУ 3008:2015.
+3 ОПИС ВИКОНАНОЇ РОБОТИ
+3.1 Підготовка репозиторію та початкова реалізація
+Створено публічний репозиторій devops-lab1 на GitHub і клоновано його локально. Основна гілка має назву main. У ній розміщено скрипт main.py, який обчислює факторіал цілого невід’ємного числа. Початкова версія містила функцію factorial(n) з циклом і простий виклик int(input(...)) без обробки помилок. Приклад запуску для числа 5 наведено на рис. 3.1.
+Рисунок 3.1 – Початковий запуск скрипту main.py
+Файл додано командою git add, після чого створено перший коміт «Initial commit: factorial script» і виконано push у main. Робота ведеться в короткоживучих гілках, які одразу після перевірки зливаються в main (Trunk-Based Development).
+3.2 Гілка feature/input-validation
+У гілці feature/input-validation додано функцію read_number(), яка перевіряє, що введене значення є цілим числом, та окремо відхиляє від’ємні числа. Помилки супроводжуються зрозумілими повідомленнями українською мовою; програма завершується з ненульовим кодом через SystemExit. Зміни закомічено повідомленням «feat: validate input before factorial calculation» і відправлено в однойменну віддалену гілку.
+Рисунок 3.2 – Історія комітів після злиття гілки feature/input-validation
+Гілку злито в main командою git merge --no-ff, тому в історії видно окремий merge-коміт (рис. 3.2). Після злиття main містить і початкову реалізацію, і перевірку вхідних даних.
+3.3 Конфлікт злиття у config.json
+Для демонстрації конфлікту в main додано файл config.json із полем environment зі значенням staging. У гілці feature/config значення змінено на dev. Паралельно в main значення змінено на production. Оскільки обидві гілки змінили один і той самий рядок, команда git merge feature/config зупинила злиття з повідомленням CONFLICT (content) (рис. 3.3).
+Рисунок 3.3 – Конфлікт злиття у файлі config.json
+Конфлікт розв’язано вручну: залишено значення production, маркери конфлікту прибрано, файл додано через git add і зафіксовано комітом «fix: resolve merge conflict in config.json». Гілку feature/config видалено після злиття. Підсумковий граф історії наведено на рис. 3.4.
+Рисунок 3.4 – Граф історії комітів після розв’язання конфлікту
+3.4 Гілка feature/optimize-factorial і Pull Request
+У гілці feature/optimize-factorial функцію обчислення факторіала замінено використанням math.factorial, що прискорює роботу для великих значень. Зміни закомічено з повідомленням «perf: use math.factorial for large inputs» і відправлено на GitHub. Відкрито Pull Request № 1 із base main і head feature/optimize-factorial. Зміни переглянуто автором, після чого PR злито в main; рецензування іншим студентом не проводилося. Стан PR наведено на рис. 3.5.
+Рисунок 3.5 – Стан Pull Request № 1 після злиття
+Репозиторій доступний за посиланням https://github.com/NureBokovVitalii/devops-lab1 ; історія комітів і гілок збігається з наведеною на рисунках. Додатковий журнал команд збережено у файлі commands-listing.txt репозиторію devo-pzpi-23-2-bokov-vitalii.
+3.5 Підсумкова структура
+У репозиторії зберігаються main.py з остаточною версією скрипту та config.json зі значенням production. У гілках feature/input-validation і feature/optimize-factorial збережено проміжні стани, які використовувалися для демонстрації.
+4 ВІДПОВІДІ НА КОНТРОЛЬНІ ЗАПИТАННЯ
+1. У чому полягає основна відмінність між Trunk-Based Development та GitFlow?
+У Trunk-Based Development усі зміни часто потрапляють в одну основну гілку, а допоміжні гілки існують 1–2 дні. GitFlow використовує кілька довгоживучих гілок (main, develop) разом із гілками release і hotfix, тому зміни інтегруються рідше, а злиття складніші.
+2. Що таке конфлікт злиття і в яких випадках він виникає?
+Це ситуація, коли Git не може сам об’єднати зміни. Вона виникає, якщо у двох гілках по-різному змінено ті самі або сусідні рядки файлу, а також коли в одній гілці файл змінено, а в іншій видалено.
+3. Чим відрізняється команда git merge від git rebase?
+git merge об’єднує гілки й зберігає їхню історію, за потреби створюючи merge-коміт. git rebase переносить коміти поверх іншої гілки, створюючи їх заново з новими хешами; історія стає лінійною, але спільні гілки так змінювати не варто.
+4. Для чого використовуються короткоживучі гілки (short-lived branches)?
+Вони ізолюють невелику зміну на час розроблення й перевірки. Через короткий термін життя гілка мало відрізняється від main, тому конфліктів менше, перегляд простіший, а CI перевіряє зміни частіше.
+5 ВИСНОВКИ
+У ході практичної роботи створено віддалений і локальний Git-репозиторії, реалізовано короткоживучі гілки за моделлю Trunk-Based Development, відтворено та розв’язано конфлікт злиття, оформлено Pull Request. Отримано практичний досвід ведення історії змін, роботи з Pull Request і гілками Git.
+ПЕРЕЛІК ДЖЕРЕЛ ПОСИЛАННЯ
+1. Pro Git / Chacon S., Straub B. Apress, 2014. URL: https://git-scm.com/book/uk/v2 (дата звернення: 28.12.2026).
+2. Trunk Based Development. URL: https://trunkbaseddevelopment.com/ (дата звернення: 28.12.2026).
+3. GitHub Docs. About pull requests. URL: https://docs.github.com/en/pull-requests (дата звернення: 28.12.2026).
+4. Репозиторій devops-lab1. GitHub. URL: https://github.com/NureBokovVitalii/devops-lab1 (дата звернення: 28.12.2026).
+ДОДАТОК А
+Відеозапис
+Відеозапис презентації результатів практичної роботи не додано.
+ДОДАТОК Б
+Програмний код
+Б.1 Початкова версія main.py
+def factorial(n: int) -> int:
+    result = 1
+    for k in range(2, n + 1):
+        result *= k
+    return result
+if __name__ == "__main__":
+    number = int(input("Введіть ціле число: "))
+    if number < 0:
+        print("Факторіал визначено лише для невід'ємних чисел.")
+    else:
+        print(f"{number}! = {factorial(number)}")
+Б.2 Фінальна версія main.py (після злиття гілок)
+import math
+def read_number() -> int:
+    raw = input("Введіть ціле число: ")
+    try:
+        value = int(raw)
+    except ValueError as exc:
+        raise SystemExit("Помилка: потрібно ввести ціле число.") from exc
+    if value < 0:
+        raise SystemExit("Помилка: число має бути невід'ємним.")
+    return value
+def factorial(n: int) -> int:
+    return math.factorial(n)
+if __name__ == "__main__":
+    number = read_number()
+    print(f"{number}! = {factorial(number)}")
+Б.3 Файл config.json після розв’язання конфлікту
+{
+  "environment": "production"
+}
+Б.4 Журнал виконаних команд
+git clone https://github.com/NureBokovVitalii/devops-lab1.git
+cd devops-lab1
+python main.py
+git checkout -b feature/input-validation
+git add main.py
+git commit -m "feat: validate input before factorial calculation"
+git push -u origin feature/input-validation
+git checkout main
+git merge --no-ff feature/input-validation
+git add config.json
+git commit -m "feat: add configuration file"
+git checkout -b feature/config
+# config.json: staging -> dev
+git add config.json
+git commit -m "feat: set dev environment in feature branch"
+git checkout main
+# config.json: staging -> production
+git add config.json
+git commit -m "feat: set production environment on main"
+git merge feature/config            # конфлікт у config.json
+# вибір production, розв'язання конфлікту
+git add config.json
+git commit -m "fix: resolve merge conflict in config.json"
+git checkout -b feature/optimize-factorial
+git add main.py
+git commit -m "perf: use math.factorial for large inputs"
+git push -u origin feature/optimize-factorial
+gh pr create --base main --head feature/optimize-factorial
+gh pr merge --merge
+git branch -a
+git log --graph --oneline --decorate --all

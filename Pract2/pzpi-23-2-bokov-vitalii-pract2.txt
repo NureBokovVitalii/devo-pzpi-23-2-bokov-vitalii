@@ -1,0 +1,749 @@
+МІНІСТЕРСТВО ОСВІТИ І НАУКИ УКРАЇНИ
+     ХАРКІВСЬКИЙ НАЦІОНАЛЬНИЙ УНІВЕРСИТЕТ РАДІОЕЛЕКТРОНІКИ
+
+     Кафедра програмної інженерії
+
+     ЗВІТ
+     з лабораторної роботи № 2
+     з дисципліни «Технології DevOps»
+     на тему: «Планування процесу автоматизованого розгортання: аналіз CI/CD-конвеєра та вибір стратегії розгортання (деплою)»
+
+     Виконав: ст. гр. ПЗПІ-23-2 Боков Віталій
+     Перевірив: ст. викладач кафедри ПІ Сокорчук Ігор Петрович
+
+     Харків 2026
+
+1 ІСТОРІЯ ЗМІН
+
+     Зміни у звіті наведено у табл. 1.1.
+     Таблиця 1.1 – Історія змін звіту
+№ | Дата | Версія звіту | Опис змін та виправлень
+1 | 29.12.2026 | 1 | Створено розділи «Завдання», «Опис виконаної роботи», «Відповіді на контрольні запитання», «Висновки»; Створено додатки А, Б та В
+
+2 ЗАВДАННЯ
+
+     Мета роботи – навчитися проєктувати й аналізувати CI/CD-конвеєри, обґрунтовувати вибір інструментів та обирати стратегію розгортання залежно від вимог до доступності та ризиків.
+     Роботу виконано за варіантом 1:
+     – тип застосунку: E-commerce вебсайт (моноліт);
+     – стек технологій: PHP (Laravel), PostgreSQL, Redis, Nginx;
+     – вимоги до розгортання: нульовий простій (Zero Downtime), висока активність користувачів протягом дня;
+     – специфіка: обов’язкове виконання міграцій бази даних без блокування таблиць.
+     Необхідно розробити схему конвеєра з описом етапів, перелічити секрети та змінні середовища, обґрунтувати вибір засобів автоматизації і стратегії розгортання, описати Health Check та покроковий план автоматичного відкочування.
+
+3 ОПИС ВИКОНАНОЇ РОБОТИ
+
+     3.1 Аналіз варіанта і цільова архітектура
+
+     Застосунок є монолітом, тому розгортається одним Docker-образом: код Laravel, залежності, зібрана статика, PHP-FPM і внутрішній Nginx. Масштаб варіанта не потребує Kubernetes, тому обрано один сервер із Docker Compose. Перед застосунком стоїть балансувальник Nginx, який спрямовує трафік на один із двох однакових контейнерів – app-blue або app-green (рис. 3.1).
+
+Рисунок 3.1 – Архітектура Production-середовища
+
+     Вплив вимог варіанта на рішення наведено в табл. 3.1.
+     Таблиця 3.1 – Вимоги варіанта та їх реалізація
+Вимога варіанта | Проєктне рішення
+Нульовий простій | Blue-Green: нова версія запускається поруч зі старою, трафік перемикається плавним перезавантаженням Nginx
+Висока активність удень | Перевірка нового кольору до перемикання, 5 хвилин спостереження, автоматичний відкат
+Моноліт | Один образ на всі середовища, тег – commit SHA
+Міграції без блокування таблиць | Підхід Expand-Contract, CREATE INDEX CONCURRENTLY, lock_timeout, автоматична перевірка міграцій у CI
+Redis | Сесії зберігаються поза контейнером, тому після перемикання покупці не втрачають вхід і кошик
+
+     3.2 Схема CI/CD-конвеєра
+
+     Конвеєр складається з етапів CI, Staging і Production (рис. 3.2). Pull request запускає лише перевірки якості. Після злиття в main образ збирається один раз і без змін проходить Staging і Production, тому в Production потрапляє саме перевірена версія.
+
+Рисунок 3.2 – Схема CI/CD-конвеєра
+
+     Таблиця 3.2 – Етапи, роботи та кроки конвеєра
+Етап (stage) | Робота (job) | Кроки (steps) | Умова успіху
+CI | quality | Встановлення залежностей; Laravel Pint; перевірка міграцій; unit- і feature-тести з PostgreSQL та Redis; SonarQube | Усі кроки завершено з кодом 0, Quality Gate пройдено
+CI | package | Збірка образу; публікація в GitHub Container Registry | Образ із тегом commit SHA опубліковано
+CD: Staging | staging | Розгортання тим самим deploy.sh; Health Check; інтеграційні тести | Усі перевірки повернули PASS
+CD: Production | production | Погодження; міграції; запуск нового кольору; Health Check; перемикання; спостереження | Пороги 5xx і затримки не перевищено
+
+     Повний файл конвеєра наведено в додатку Б. Його синтаксис перевірено утилітою actionlint. Запуск у GitHub Actions не виконувався, бо потребує серверів Staging і Production та сервера SonarQube; натомість кроки, які не залежать від них, виконано локально (підрозділ 3.8).
+
+     3.3 Вибір засобів автоматизації
+
+     Таблиця 3.3 – Порівняння засобів автоматизації
+Критерій | GitHub Actions | GitLab CI | Jenkins
+Відтворюваність | Файл у репозиторії, кожен запуск на чистому виконавці | Файл у репозиторії, чисті виконавці | Jenkinsfile, але результат залежить від плагінів і стану сервера
+Безпека секретів | Секрети середовищ доступні лише після погодження | Захищені змінні та середовища | Залежить від налаштування сервера і плагінів
+Супровід | Мінімальний | Мінімальний у хмарі | Власний сервер, оновлення, резервні копії
+
+     Обрано GitHub Actions: код уже зберігається на GitHub, конвеєр версіонується разом із ним, чистий виконавець забезпечує відтворюваність, а секрети Production відкриваються роботі лише після погодження. На сервер конвеєр заходить через SSH і запускає один скрипт, тому логіка розгортання не залежить від обраної CI-системи.
+
+     3.4 Секрети та змінні середовища
+
+     Таблиця 3.4 – Секрети та змінні середовища
+Назва | Тип | Де зберігається | Призначення
+SONAR_TOKEN | секрет | GitHub, репозиторій | Доступ до SonarQube
+GITHUB_TOKEN | секрет | Видається автоматично на час роботи | Публікація образу в реєстрі
+SSH_PRIVATE_KEY | секрет | GitHub, окремо для staging і production | Вхід користувача розгортання на сервер
+SSH_HOST, SSH_USER, SSH_KNOWN_HOSTS, APP_URL | змінні | GitHub, середовища | Адреса сервера, відбиток ключа, URL застосунку
+SONAR_HOST_URL | змінна | GitHub, репозиторій | Адреса SonarQube
+APP_KEY | секрет | app.env на сервері | Ключ шифрування Laravel, однаковий для обох кольорів
+DB_PASSWORD | секрет | app.env і db.env на сервері | Пароль PostgreSQL
+DB_HOST, DB_DATABASE, REDIS_HOST, SESSION_DRIVER | змінні | app.env на сервері | Підключення до БД і Redis
+
+     Заходи безпеки:
+     – секрети застосунку не потрапляють у CI й образ: їх створює адміністратор на сервері у файлах із правами 600, у репозиторії є лише app.env.example без значень;
+     – секрети Production належать середовищу production з обов’язковим погодженням;
+     – відбиток сервера задано в SSH_KNOWN_HOSTS, тому підключення до підробленого сервера буде відхилено;
+     – GITHUB_TOKEN має права лише на читання коду, а право запису в реєстр надано одній роботі package;
+     – для завантаження образів на сервері використовується окремий токен лише для читання реєстру;
+     – тестовий пароль ci-only діє тільки в тимчасовій базі CI.
+
+     3.5 Вибір стратегії розгортання
+
+     Таблиця 3.5 – Порівняння стратегій розгортання для інтернет-магазину
+Критерій | Rolling Update | Blue-Green | Canary
+Витрати на інфраструктуру | Низькі | Високі (2x) | Середні
+Час відкочування (Rollback) | Повільний | Миттєвий | Швидкий
+Простій (Downtime) | 0 | 0 | 0
+Складність реалізації | Низька | Середня | Висока
+Дві версії обслуговують користувачів одночасно | Так | Ні | Так
+Повна перевірка до отримання трафіку | Ні | Так | Частково
+
+     Обрано Blue-Green з таких причин:
+     – удень кожна хвилина збою означає втрачені замовлення, тому найважливішим є миттєве повернення на попередню версію;
+     – нову версію можна перевірити на справжній базі до того, як її побачить перший покупець;
+     – подвоюється лише контейнер застосунку, а PostgreSQL і Redis спільні, тому для моноліту додаткові витрати помірні;
+     – Canary потребує поділу трафіку та порівняння метрик двох версій, що для одного моноліту ускладнює процес без відповідної вигоди; Rolling Update змішує версії під час покупки й відкочується повторним розгортанням.
+     Головне обмеження – спільна база даних: обидві версії мають працювати з однією схемою. Його знімає порядок міграцій, описаний далі.
+
+     3.6 Міграції без блокування таблиць
+
+     Зміна схеми розділяється на кілька релізів за підходом Expand-Contract (рис. 3.3). Під час розгортання виконуються лише розширювальні зміни, сумісні з попередньою версією коду.
+
+Рисунок 3.3 – Фази міграції Expand-Contract
+
+     Таблиця 3.6 – Операції зі схемою та безпечні заміни
+Небезпечна операція | Чим шкодить | Безпечна заміна
+CREATE INDEX | Блокує запис у таблицю на весь час побудови | CREATE INDEX CONCURRENTLY поза транзакцією
+Зміна типу колонки | Може переписати таблицю під повним блокуванням | Нова колонка, перенесення даних, перемикання коду
+SET NOT NULL | Сканує таблицю під повним блокуванням | CHECK ... NOT VALID, потім VALIDATE CONSTRAINT
+DROP або RENAME колонки | Ламає попередню версію коду | Окремий реліз Contract
+UPDATE усіх рядків | Довго утримує блокування рядків | Оновлення порціями у фоновій задачі
+
+     Навіть коротка команда ALTER TABLE потребує повного блокування і, чекаючи на довгий запит, зупиняє чергу інших. Тому міграції виконуються з lock_timeout = 3 с: якщо блокування не отримано, міграція завершується помилкою, а трафік лишається на поточній версії.
+     Дотримання правил контролює скрипт check-migrations.sh у CI: він зупиняє конвеєр, якщо знаходить небезпечну операцію. Свідомий виняток для фази Contract позначається коментарем у файлі міграції.
+     Ефект перевірено на таблиці orders з 3 млн рядків під навантаженням (рис. 3.4). Під час звичайного CREATE INDEX створення замовлення чекало до 2130 мс, тобто весь час побудови індексу (2,1 с). З CONCURRENTLY побудова тривала довше (3,1 с), але найбільша затримка замовлення становила 71 мс.
+
+Рисунок 3.4 – Затримка запису під час створення індексу двома способами
+
+     3.7 Health Check і план відкочування
+
+     Застосунок має дві перевірки. Liveness /health/live показує, що PHP відповідає, і не залежить від інших систем. Readiness /health/ready перевіряє PostgreSQL і Redis та повертає 200 або 503. Після readiness скрипт запитує ключові сторінки нового кольору (smoke-перевірка), бо справна база ще не гарантує, що каталог відкривається.
+     Алгоритм розгортання показано на рис. 3.5. Після перемикання скрипт observe.sh кожні 10 секунд протягом 5 хвилин обчислює за журналом Nginx частку відповідей 5xx і 95-й процентиль затримки.
+
+Рисунок 3.5 – Алгоритм розгортання, спостереження та відкату
+
+     Таблиця 3.7 – Умови перевірок і відкату
+Показник | Поріг | Дія
+Readiness нового кольору | 3 успіхи поспіль, до 30 спроб | Інакше новий колір зупиняється, трафік не змінюється
+Smoke-перевірка | Код 200 для / і /catalog | Те саме
+Частка 5xx | Понад 1 % у двох вимірах поспіль | Автоматичний відкат
+p95 затримки | Понад 800 мс у двох вимірах поспіль | Автоматичний відкат
+Readiness після перемикання | Помилка у двох вимірах поспіль | Автоматичний відкат
+
+     Пороги прийнято як початкові; у реальному магазині їх уточнюють за звичайними показниками. Два виміри поспіль потрібні, щоб випадковий сплеск не спричинив відкат.
+     Покроковий план автоматичного відкочування:
+     1) observe.sh фіксує перевищення порога двічі поспіль і завершується з кодом 1;
+     2) rollback.sh перевіряє readiness попереднього кольору, який продовжує працювати;
+     3) у active.upstream записується попередній колір, конфігурація перевіряється командою nginx -t;
+     4) nginx -s reload спрямовує нові запити на попередню версію, розпочаті запити завершуються;
+     5) через 10 секунд збійний колір зупиняється;
+     6) deploy.sh завершується з кодом 1, робота конвеєра стає червоною, і команда отримує сповіщення;
+     7) схема БД не відкочується, бо міграції розширювальні й сумісні з попередньою версією.
+     Якщо попередній колір теж не готовий, скрипт завершується з кодом 2 і потрібне втручання чергового.
+
+     3.8 Перевірка рішення на стенді
+
+     Щоб перевірити план, скрипти запущено у віртуальній машині Debian 12 з Docker. Створено проєкт Laravel 13 з каталогом і замовленнями, зібрано версії v1, v2 (з міграціями) та v3-broken, у якій каталог навмисно повертає помилку 500. Навантаження створювали 9 паралельних клієнтів: 6 читали каталог, 3 створювали замовлення.
+     Спочатку виконано перевірки CI та інтеграційні тести (рис. 3.6). На небезпечному прикладі скрипт перевірки міграцій зупинився з кодом 1.
+
+Рисунок 3.6 – Результат перевірок CI та інтеграційних тестів
+
+     Перехід з v1 на v2 з двома міграціями виконано під навантаженням (рис. 3.7). З 6735 запитів (4587 читань і 2148 замовлень) жоден не завершився помилкою. Інтервали спостереження на стенді скорочено до чотирьох вимірів по 5 секунд; smoke-перевірку додано до скрипта після цього запуску.
+
+Рисунок 3.7 – Розгортання v2 під навантаженням без помилок
+
+     Версію v3-broken зупинила smoke-перевірка: readiness був успішним, але /catalog не повернув 200, тому покупці збою не побачили (рис. 3.8).
+
+Рисунок 3.8 – Зупинка збійного релізу до перемикання трафіку
+
+     Щоб перевірити відкат, smoke-перевірку обмежено головною сторінкою. Збій проявився вже після перемикання, через 11 секунд скрипт почав відкат (рис. 3.9). Каталог повернув 2937 помилок, усі від версії v3-broken; замовлення створювалися без помилок. Це показує, що спостереження обмежує тривалість збою, а перевірка до перемикання запобігає йому.
+
+Рисунок 3.9 – Автоматичний відкат після перевищення порога 5xx
+
+     Стенд також виявив недоліки початкового варіанта, які було виправлено:
+     – запит SELECT * під час ADD COLUMN один раз завершився помилкою PostgreSQL «cached plan must not change result type»; у коді вказано явний перелік колонок;
+     – під час відкату 4 запити отримали код 502, бо збійний контейнер зупинявся одразу після перемикання; додано паузу 10 секунд;
+     – образ містив кеш dev-пакетів Laravel і не запускався; файли кешу виключено через .dockerignore.
+     Обмеження перевірки: стенд розміщено на одній машині, навантаження було помірним, а Staging і робота в GitHub Actions не перевірялися.
+
+4 ВІДПОВІДІ НА КОНТРОЛЬНІ ЗАПИТАННЯ
+
+     1. У чому полягає відмінність між Continuous Delivery та Continuous Deployment?
+     Continuous Delivery тримає кожну зміну готовою до випуску, але рішення про реліз у Production приймає людина. Continuous Deployment випускає кожну зміну, що пройшла перевірки, автоматично. У цій роботі спроєктовано Continuous Delivery: перед Production є погодження.
+     2. Які переваги та недоліки має стратегія Blue-Green deployment порівняно з Canary?
+     Переваги Blue-Green: простіша реалізація, усі користувачі працюють з однією версією, відкат миттєвий. Недоліки: потрібен подвійний обсяг ресурсів, а помилка, не знайдена до перемикання, одразу впливає на всіх користувачів. Canary показує нову версію спочатку невеликій частці, тому збій має менший вплив, але потрібні поділ трафіку, порівняння метрик і тривала сумісність двох версій.
+     3. Що таке Health Check і як він використовується під час розгортання?
+     Health Check – це запит, який показує стан застосунку. Liveness відповідає, чи працює процес, readiness – чи можна надсилати йому запити. Під час розгортання трафік перемикають лише після успішного readiness, а після перемикання перевірку повторюють, щоб за потреби виконати відкат.
+     4. Як забезпечується безпечне збереження секретів (паролів, API-ключів) у CI/CD-конвеєрах?
+     Секрети зберігають у сховищі CI-системи або окремому менеджері секретів, а не в репозиторії та образах. Доступ обмежують середовищем і мінімальними правами, використовують короткоживучі токени, маскують значення в журналах і регулярно змінюють ключі. Секрети самого застосунку краще зберігати на сервері, щоб конвеєр їх не бачив.
+
+ВИСНОВКИ
+
+     Спроєктовано CI/CD-конвеєр для монолітного інтернет-магазину на Laravel: перевірки якості, одноразова збірка образу, Staging з інтеграційними тестами та Production за стратегією Blue-Green. Визначено секрети й змінні, пороги Health Check і план автоматичного відкочування.
+     Вимоги варіанта підтверджено на стенді: оновлення з міграціями пройшло без жодної помилки на 6735 запитах, а створення індексу з CONCURRENTLY зменшило найбільшу затримку запису з 2130 до 71 мс. Нульовий простій залежить не лише від стратегії: потрібні сумісні міграції, явні переліки колонок у запитах і час на завершення розпочатих запитів.
+
+ВИКОРИСТАНІ ДЖЕРЕЛА
+
+     1. GitHub Docs. Managing environments for deployment. URL: https://docs.github.com/en/actions/deployment/targeting-different-environments (дата звернення: 29.12.2026).
+     2. PostgreSQL Documentation. CREATE INDEX: Building Indexes Concurrently. URL: https://www.postgresql.org/docs/17/sql-createindex.html (дата звернення: 29.12.2026).
+     3. PostgreSQL Documentation. ALTER TABLE. URL: https://www.postgresql.org/docs/17/sql-altertable.html (дата звернення: 29.12.2026).
+     4. Laravel Documentation. Database: Migrations. URL: https://laravel.com/docs/migrations (дата звернення: 29.12.2026).
+     5. Nginx Documentation. Controlling nginx. URL: https://nginx.org/en/docs/control.html (дата звернення: 29.12.2026).
+     6. Fowler M. BlueGreenDeployment. URL: https://martinfowler.com/bliki/BlueGreenDeployment.html (дата звернення: 29.12.2026).
+     7. Sato D. ParallelChange. URL: https://martinfowler.com/bliki/ParallelChange.html (дата звернення: 29.12.2026).
+
+ДОДАТОК А
+Відеозапис
+
+     До цієї версії звіту відеозапис не додано.
+
+ДОДАТОК Б
+Конвеєр і скрипти розгортання
+
+     Файл .github/workflows/pipeline.yml
+name: CI/CD
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/shop
+
+jobs:
+  quality:
+    name: Lint, tests, SonarQube
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_DB: shop_test
+          POSTGRES_USER: shop
+          POSTGRES_PASSWORD: ci-only
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U shop" --health-interval 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    env:
+      DB_CONNECTION: pgsql
+      DB_HOST: 127.0.0.1
+      DB_DATABASE: shop_test
+      DB_USERNAME: shop
+      DB_PASSWORD: ci-only
+      REDIS_HOST: 127.0.0.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: "8.4"
+          extensions: pdo_pgsql, redis
+          coverage: xdebug
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-interaction
+      - name: Lint (Laravel Pint)
+        run: vendor/bin/pint --test
+      - name: Check migrations for blocking operations
+        run: bash ../scripts/check-migrations.sh database/migrations
+      - name: Unit and feature tests
+        run: |
+          cp .env.example .env
+          php artisan key:generate
+          php artisan migrate --force
+          php artisan test --coverage-clover coverage.xml
+      - name: Static analysis (SonarQube)
+        uses: SonarSource/sonarqube-scan-action@v5
+        with:
+          projectBaseDir: app
+          args: >-
+            -Dsonar.projectKey=shop
+            -Dsonar.sources=app,routes,database
+            -Dsonar.tests=tests
+            -Dsonar.php.coverage.reportPaths=coverage.xml
+            -Dsonar.qualitygate.wait=true
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+
+  package:
+    name: Build and push image
+    needs: quality
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: app
+          push: true
+          tags: ${{ env.IMAGE }}:${{ github.sha }}
+          build-args: APP_VERSION=${{ github.sha }}
+
+  staging:
+    name: Staging deploy and integration tests
+    needs: package
+    runs-on: ubuntu-latest
+    environment: staging
+    concurrency: staging
+    env:
+      SSH_HOST: ${{ vars.SSH_HOST }}
+      SSH_USER: ${{ vars.SSH_USER }}
+      APP_URL: ${{ vars.APP_URL }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          install -m 600 /dev/null ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ vars.SSH_KNOWN_HOSTS }}
+      - name: Deploy (Blue-Green, short observation)
+        run: |
+          # shellcheck disable=SC2029  # тег образу навмисно підставляється на боці CI
+          ssh "$SSH_USER@$SSH_HOST" "CHECKS=3 /opt/shop/deploy.sh $IMAGE:$GITHUB_SHA"
+      - name: Integration tests
+        run: bash scripts/integration-tests.sh "$APP_URL" "$GITHUB_SHA"
+
+  production:
+    name: Production deploy (Blue-Green)
+    needs: staging
+    runs-on: ubuntu-latest
+    environment: production
+    concurrency: production
+    env:
+      SSH_HOST: ${{ vars.SSH_HOST }}
+      SSH_USER: ${{ vars.SSH_USER }}
+      APP_URL: ${{ vars.APP_URL }}
+    steps:
+      - name: Configure SSH
+        run: |
+          install -m 700 -d ~/.ssh
+          install -m 600 /dev/null ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ vars.SSH_KNOWN_HOSTS }}
+      - name: Deploy, observe 5 minutes, roll back on failure
+        run: |
+          # shellcheck disable=SC2029  # тег образу навмисно підставляється на боці CI
+          ssh "$SSH_USER@$SSH_HOST" "/opt/shop/deploy.sh $IMAGE:$GITHUB_SHA"
+      - name: External health check
+        run: curl -fsS --retry 5 --retry-delay 3 "$APP_URL/health/ready"
+
+     Файл deploy/deploy.sh
+#!/usr/bin/env bash
+# Blue-Green розгортання: ./deploy.sh <образ:тег>
+set -Eeuo pipefail
+source "$(dirname "$0")/lib.sh"
+
+image=${1:?"використання: deploy.sh <образ:тег>"}
+exec 9> .deploy.lock
+flock -n 9 || { log "інше розгортання ще триває"; exit 1; }
+
+old=$(active_color)
+new=$(other_color "$old")
+log "активний колір: $old, новий: $new, образ: $image"
+
+[ "${SKIP_PULL:-0}" = 1 ] || docker pull -q "$image"
+set_var NEW_IMAGE "$image"
+set_var "${new^^}_IMAGE" "$image"
+
+log "1/5 міграції (лише Expand)"
+dc run --rm -T migrate
+
+log "2/5 запуск app-$new"
+dc up -d --no-deps --force-recreate "app-$new"
+
+log "3/5 readiness і smoke-перевірка app-$new"
+if ! { wait_ready "$new" && smoke "$new"; }; then
+  log "app-$new не пройшов перевірку: трафік лишається на $old"
+  dc logs --tail 30 "app-$new"
+  dc stop "app-$new"
+  exit 1
+fi
+
+log "4/5 перемикання трафіку $old -> $new"
+switch_to "$new"
+
+log "5/5 спостереження"
+if ! ./observe.sh; then
+  [ "$old" = none ] || ./rollback.sh
+  exit 1
+fi
+
+set_var WORKER_IMAGE "$image"
+dc up -d --no-deps worker
+log "реліз завершено; активний колір: $new, резерв: $old"
+
+     Файл deploy/lib.sh
+# Спільні функції скриптів розгортання
+cd "$(dirname "${BASH_SOURCE[0]}")"
+touch state.env
+
+dc() { docker compose --env-file state.env "$@"; }
+log() { printf '%s %s\n' "$(date +%T)" "$*"; }
+
+active_color() { cat active 2>/dev/null || echo none; }
+other_color() { [ "$1" = blue ] && echo green || echo blue; }
+
+# set_var NAME VALUE – записати змінну у state.env
+set_var() {
+  grep -v "^$1=" state.env > state.tmp || true
+  echo "$1=$2" >> state.tmp
+  mv state.tmp state.env
+}
+
+# wait_ready COLOR – три успішні readiness-перевірки поспіль, до 30 спроб
+wait_ready() {
+  local ok=0
+  for _ in $(seq 30); do
+    if dc exec -T edge wget -q -T 3 -O /dev/null "http://app-$1:8080/health/ready"; then ok=$((ok + 1)); else ok=0; fi
+    [ "$ok" -ge 3 ] && return 0
+    sleep 1
+  done
+  return 1
+}
+
+# smoke COLOR – ключові сторінки нового кольору відповідають 200 ще до перемикання
+smoke() {
+  local path
+  for path in ${SMOKE_PATHS:-/ /catalog}; do
+    dc exec -T edge wget -q -T 5 -O /dev/null "http://app-$1:8080$path" || { log "smoke: $path не відповідає 200"; return 1; }
+  done
+}
+
+# switch_to COLOR – атомарна заміна upstream і плавне перезавантаження Nginx
+switch_to() {
+  local old; old=$(cat nginx/active.upstream)
+  echo "server app-$1:8080;" > nginx/active.upstream
+  if ! dc exec -T edge nginx -t -q; then
+    echo "$old" > nginx/active.upstream
+    return 1
+  fi
+  dc exec -T edge nginx -s reload
+  echo "$1" > active
+}
+
+     Файл deploy/observe.sh
+#!/usr/bin/env bash
+# Спостереження після перемикання: readiness, частка 5xx і p95 затримки за журналом Nginx.
+# Два невдалі виміри поспіль -> код 1 (deploy.sh виконає відкат).
+set -Eeuo pipefail
+source "$(dirname "$0")/lib.sh"
+
+checks=${CHECKS:-30}; interval=${INTERVAL:-10}
+max_errors=${MAX_ERROR_PERCENT:-1}; max_p95=${MAX_P95_MS:-800}; min_requests=${MIN_REQUESTS:-20}
+start=$(date +%s); bad=0
+
+for i in $(seq "$checks"); do
+  sleep "$interval"
+  from=$(( $(date +%s) - interval )); [ "$from" -lt "$start" ] && from=$start
+  read -r total errors p95 < <(tail -n 100000 logs/access.log | awk -v from="$from" '$1 >= from {print $2, $3}' |
+    sort -k2,2n | awk '{t[NR]=$2; if ($1 >= 500) e++} END {k=int(NR*0.95+0.5); if (k<1) k=1; print NR+0, e+0, int(t[k]*1000)}')
+  ready=ok
+  dc exec -T edge wget -q -T 3 -O /dev/null "http://app-$(active_color):8080/health/ready" || ready=fail
+
+  verdict=ok
+  [ "$ready" = ok ] || verdict=bad
+  if [ "$total" -ge "$min_requests" ]; then
+    [ $((errors * 100)) -le $((total * max_errors)) ] || verdict=bad
+    [ "$p95" -le "$max_p95" ] || verdict=bad
+  fi
+  log "перевірка $i/$checks: запитів $total, 5xx $errors, p95 $p95 мс, readiness $ready -> $verdict"
+  if [ "$verdict" = bad ]; then bad=$((bad + 1)); else bad=0; fi
+  [ "$bad" -lt 2 ] || { log "пороги перевищено двічі поспіль"; exit 1; }
+done
+
+     Файл deploy/rollback.sh
+#!/usr/bin/env bash
+# Відкат: повернути трафік на попередній колір. Нова схема сумісна зі старим кодом, тому БД не змінюється.
+set -Eeuo pipefail
+source "$(dirname "$0")/lib.sh"
+
+bad=$(active_color)
+prev=$(other_color "$bad")
+log "ВІДКАТ: $bad -> $prev"
+wait_ready "$prev" || { log "app-$prev не готовий, потрібне втручання чергового"; exit 2; }
+switch_to "$prev"
+sleep "${DRAIN:-10}"   # старі процеси Nginx завершують розпочаті запити
+dc stop "app-$bad"
+log "трафік повернуто на app-$prev"
+
+     Файл deploy/compose.yml
+# Сервер застосунку: балансувальник Nginx (edge), два кольори застосунку, воркер черг, PostgreSQL, Redis.
+name: shop
+
+x-app: &app
+  env_file: [app.env]
+  restart: unless-stopped
+  stop_grace_period: 30s
+
+services:
+  edge:
+    image: nginx:1.28-alpine
+    ports: ["${HTTP_PORT:-80}:80"]
+    volumes:
+      - ./nginx:/etc/nginx/conf.d
+      - ./logs:/var/log/shop
+    restart: unless-stopped
+
+  app-blue:
+    <<: *app
+    image: ${BLUE_IMAGE:-none}
+
+  app-green:
+    <<: *app
+    image: ${GREEN_IMAGE:-none}
+
+  worker:
+    <<: *app
+    image: ${WORKER_IMAGE:-none}
+    command: ["php", "artisan", "queue:work", "redis", "--tries=3", "--max-time=3600"]
+
+  migrate:
+    env_file: [app.env]
+    image: ${NEW_IMAGE:-none}
+    profiles: [tools]
+    environment:
+      # ALTER TABLE чекає на блокування не довше ніж 3 с, щоб не зупинити чергу запитів
+      PGOPTIONS: "-c lock_timeout=3s"
+    command: ["php", "artisan", "migrate", "--force"]
+
+  postgres:
+    image: postgres:17-alpine
+    env_file: [db.env]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+
+     Файл deploy/nginx/shop.conf
+log_format shop '$msec $status $request_time "$request"';
+
+upstream shop {
+    # єдиний рядок: server app-blue:8080;  або  server app-green:8080;
+    include /etc/nginx/conf.d/active.upstream;
+}
+
+server {
+    listen 80;
+    access_log /var/log/shop/access.log shop;
+
+    location / {
+        proxy_pass http://shop;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}
+
+     Файл scripts/check-migrations.sh
+#!/usr/bin/env bash
+# CI: зупиняє конвеєр, якщо міграція містить операцію, що блокує таблицю або ламає попередню версію коду.
+# Свідомий виняток (фаза Contract) позначають у файлі коментарем: migration-check: allow
+set -euo pipefail
+dir=${1:-database/migrations}
+status=0
+
+deny() { # deny <шаблон> <пояснення> <файл>; метод down() не перевіряється, бо в Production не запускається
+  if sed '/function down/q' "$3" | grep -nEi -e "$1"; then echo "  ^ $3: $2"; status=1; fi
+}
+
+for f in "$dir"/*.php; do
+  case $(basename "$f") in 0001_01_01_*) continue ;; esac   # стартові міграції Laravel
+  grep -q 'migration-check: allow' "$f" && continue
+  deny 'dropColumn|renameColumn|DROP COLUMN|RENAME (COLUMN|TO)|Schema::(rename|drop)' 'несумісно з попередньою версією коду' "$f"
+  deny '->change\(\)|ALTER COLUMN .* TYPE' 'може переписати таблицю під блокуванням' "$f"
+  deny 'SET NOT NULL' 'повне сканування під блокуванням; спершу CHECK ... NOT VALID і VALIDATE' "$f"
+  if ! grep -q 'Schema::create' "$f"; then
+    deny '->(index|unique)\(' 'індекс на наявній таблиці без CONCURRENTLY' "$f"
+  fi
+  deny 'CREATE (UNIQUE )?INDEX +(IF|[a-z_"]+ ON)' 'індекс без CONCURRENTLY' "$f"
+  if grep -qi 'CONCURRENTLY' "$f" && ! grep -q 'withinTransaction = false' "$f"; then
+    echo "$f: CONCURRENTLY потребує \$withinTransaction = false"; status=1
+  fi
+done
+[ "$status" = 0 ] && echo "Міграції безпечні для розгортання без простою"
+exit "$status"
+
+     Файл scripts/integration-tests.sh
+#!/usr/bin/env bash
+# Інтеграційні тести проти розгорнутого середовища: integration-tests.sh <URL> <очікувана версія>
+set -euo pipefail
+url=$1; version=$2; failed=0
+
+check() { # check <назва> <команда...>
+  local name=$1; shift
+  if "$@" > /dev/null; then echo "PASS $name"; else echo "FAIL $name"; failed=1; fi
+}
+code() { [ "$(curl -s -o /dev/null -w '%{http_code}' "${@:2}")" = "$1" ]; }
+
+check "liveness відповідає 200"             code 200 "$url/health/live"
+check "PostgreSQL і Redis доступні"         code 200 "$url/health/ready"
+check "розгорнуто очікувану версію"         grep -q "\"version\":\"$version\"" <(curl -s "$url/health/ready")
+check "каталог повертає товари"             grep -q '"items":\[{' <(curl -s "$url/catalog")
+check "замовлення створюється (201)"        code 201 -X POST -d 'email=test@example.com' "$url/orders"
+check "невідома адреса повертає 404"        code 404 "$url/no-such-page"
+exit "$failed"
+
+ДОДАТОК В
+Образ, Health Check і міграції
+
+     Файл app/Dockerfile
+# Один образ = код + залежності + статика. Той самий образ проходить Staging і Production.
+FROM composer:2 AS vendor
+WORKDIR /app
+COPY composer.json composer.lock ./
+RUN composer install --no-dev --no-scripts --no-autoloader --prefer-dist --no-interaction --ignore-platform-reqs
+COPY . .
+# без --no-scripts: package:discover будує перелік пакетів без dev-залежностей
+RUN composer dump-autoload --no-dev --optimize
+
+FROM node:22-alpine AS assets
+WORKDIR /app
+COPY package*.json vite.config.js ./
+RUN npm install --no-audit --no-fund
+COPY resources ./resources
+RUN npm run build
+
+FROM php:8.4-fpm-alpine
+RUN apk add --no-cache nginx supervisor libpq \
+ && apk add --no-cache --virtual .build $PHPIZE_DEPS postgresql-dev \
+ && docker-php-ext-install -j"$(nproc)" pdo_pgsql opcache pcntl \
+ && pecl install redis && docker-php-ext-enable redis \
+ && apk del .build && rm -rf /tmp/pear
+WORKDIR /var/www/shop
+COPY --chown=www-data:www-data --from=vendor /app ./
+COPY --chown=www-data:www-data --from=assets /app/public/build ./public/build
+COPY docker/nginx.conf /etc/nginx/nginx.conf
+COPY docker/supervisord.conf /etc/supervisord.conf
+COPY docker/entrypoint.sh /usr/local/bin/entrypoint
+RUN chmod +x /usr/local/bin/entrypoint
+ARG APP_VERSION=dev
+ENV APP_VERSION=$APP_VERSION
+EXPOSE 8080
+ENTRYPOINT ["entrypoint"]
+CMD ["supervisord", "-c", "/etc/supervisord.conf"]
+
+     Файл app/routes/health.php
+<?php
+
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Redis;
+use Illuminate\Support\Facades\Route;
+
+// Liveness: процес PHP відповідає. Зовнішні системи не перевіряються.
+Route::get('/health/live', fn () => response()->json(['status' => 'ok']));
+
+// Readiness: чи можна спрямовувати трафік. Перевіряються PostgreSQL і Redis.
+Route::get('/health/ready', function () {
+    $checks = [];
+    foreach ([
+        'postgres' => fn () => DB::select('select 1'),
+        'redis' => fn () => Redis::connection()->ping(),
+    ] as $name => $probe) {
+        try {
+            $probe();
+            $checks[$name] = 'ok';
+        } catch (Throwable $e) {
+            report($e);
+            $checks[$name] = 'fail';
+        }
+    }
+    $ready = ! in_array('fail', $checks, true);
+
+    return response()->json(
+        ['status' => $ready ? 'ready' : 'not ready', 'version' => getenv('APP_VERSION'), 'checks' => $checks],
+        $ready ? 200 : 503,
+    );
+});
+
+     Файл app/database/migrations/2026_12_29_100000_add_discount_price_to_products.php
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Support\Facades\DB;
+
+// Expand: нова колонка без значення за замовчуванням. PostgreSQL змінює лише каталог,
+// рядки не переписуються; блокування коротке і обмежене lock_timeout.
+return new class extends Migration
+{
+    public function up(): void
+    {
+        DB::statement('ALTER TABLE products ADD COLUMN IF NOT EXISTS discount_price numeric(10,2) NULL');
+    }
+
+    // Видалення колонки (Contract) виконується окремим релізом, а не під час відкату.
+    public function down(): void {}
+};
+
+     Файл app/database/migrations/2026_12_29_100100_index_orders_customer_email.php
+<?php
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Support\Facades\DB;
+
+// Expand: індекс будується без блокування записів у таблицю orders.
+return new class extends Migration
+{
+    // CREATE INDEX CONCURRENTLY не можна виконувати всередині транзакції.
+    public $withinTransaction = false;
+
+    public function up(): void
+    {
+        // Після перерваної побудови лишається недійсний індекс, тому його спершу прибирають.
+        $invalid = DB::selectOne("SELECT 1 AS found FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+            WHERE c.relname = 'orders_customer_email_idx' AND NOT i.indisvalid");
+        if ($invalid) {
+            DB::statement('DROP INDEX CONCURRENTLY orders_customer_email_idx');
+        }
+        DB::statement('CREATE INDEX CONCURRENTLY IF NOT EXISTS orders_customer_email_idx ON orders (customer_email)');
+    }
+
+    public function down(): void {}
+};

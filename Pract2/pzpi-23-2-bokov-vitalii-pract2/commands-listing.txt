@@ -1,0 +1,46 @@
+# ПЗ2, варіант 1. Команди перевірки на стенді (Debian 12, Docker)
+
+# --- Перше розгортання v1
+cd ~/pract2/srv
+export SKIP_PULL=1
+CHECKS=2 INTERVAL=3 ./deploy.sh shop:v1 2>&1 | grep -v Container
+curl -s http://localhost:8082/health/ready; echo
+
+# --- Блокування під час створення індексу
+cd ~/pract2/srv
+docker exec shop-postgres-1 psql -U shop shop -qc "DROP INDEX orders_customer_email_idx"
+(python3 ../stand/load.py 9 > load.txt &) ; sleep 2; docker exec shop-postgres-1 psql -U shop shop -c "\timing on" -c "CREATE INDEX orders_customer_email_idx ON orders (customer_email)"
+sleep 7; cat load.txt | head -2
+docker exec shop-postgres-1 psql -U shop shop -qc "DROP INDEX orders_customer_email_idx"
+(python3 ../stand/load.py 12 > load.txt &) ; sleep 2; docker exec shop-postgres-1 psql -U shop shop -c "\timing on" -c "CREATE INDEX CONCURRENTLY orders_customer_email_idx ON orders (customer_email)"
+sleep 9; cat load.txt | head -2
+
+# --- Перевірки CI та інтеграційні тести
+cd ~/pract2
+docker run --rm -v $PWD/code:/repo -w /repo rhysd/actionlint:latest .github/workflows/pipeline.yml; echo "actionlint exit: $?"
+docker run --rm -v $PWD/shop:/w -w /w --entrypoint sh composer:2 -c "vendor/bin/pint --test 2>&1 | grep -v '^$' | tail -1; php artisan test --no-ansi 2>&1 | grep -v '^$' | tail -2"
+bash code/scripts/check-migrations.sh shop/database/migrations; echo "exit: $?"
+bash code/scripts/check-migrations.sh bad; echo "exit: $?"
+bash code/scripts/integration-tests.sh http://localhost:8082 v2; echo "exit: $?"
+
+# --- Розгортання v2 під навантаженням
+cd ~/pract2/srv
+export SKIP_PULL=1 CHECKS=4 INTERVAL=5
+(python3 ../stand/load.py 38 > load.txt &) ; sleep 4; ./deploy.sh shop:v2 </dev/null 2>&1 | grep -vE 'Container|signal process|wget:|^$'
+sleep 4; cat load.txt
+curl -s http://localhost:8082/health/ready; echo
+docker exec shop-postgres-1 psql -U shop shop -c "select indexrelid::regclass as index, indisvalid from pg_index where indrelid='orders'::regclass"
+
+# --- Зупинка v3-broken до перемикання
+cd ~/pract2/srv
+export SKIP_PULL=1 CHECKS=4 INTERVAL=5
+(python3 ../stand/load.py 14 > load.txt &) ; sleep 2; ./deploy.sh shop:v3-broken </dev/null 2>&1 | grep -vE 'Container|signal process|wget:|^$|GET /health|app-blue-1'; echo "exit: ${PIPESTATUS[0]}"
+sleep 8; cat load.txt
+
+# --- Відкат v3-broken після перемикання
+cd ~/pract2/srv
+export SKIP_PULL=1 CHECKS=4 INTERVAL=5
+# smoke навмисно обмежено головною сторінкою, щоб збій проявився вже після перемикання
+(python3 ../stand/load.py 38 > load.txt &) ; sleep 3; SMOKE_PATHS=/ ./deploy.sh shop:v3-broken </dev/null 2>&1 | grep -vE 'Container|signal process|wget:|^$|GET /health|app-blue-1'; echo "exit: ${PIPESTATUS[0]}"
+sleep 6; cat load.txt
+curl -s http://localhost:8082/health/ready; echo

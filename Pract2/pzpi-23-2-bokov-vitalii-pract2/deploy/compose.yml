@@ -1,0 +1,51 @@
+# Сервер застосунку: балансувальник Nginx (edge), два кольори застосунку, воркер черг, PostgreSQL, Redis.
+name: shop
+
+x-app: &app
+  env_file: [app.env]
+  restart: unless-stopped
+  stop_grace_period: 30s
+
+services:
+  edge:
+    image: nginx:1.28-alpine
+    ports: ["${HTTP_PORT:-80}:80"]
+    volumes:
+      - ./nginx:/etc/nginx/conf.d
+      - ./logs:/var/log/shop
+    restart: unless-stopped
+
+  app-blue:
+    <<: *app
+    image: ${BLUE_IMAGE:-none}
+
+  app-green:
+    <<: *app
+    image: ${GREEN_IMAGE:-none}
+
+  worker:
+    <<: *app
+    image: ${WORKER_IMAGE:-none}
+    command: ["php", "artisan", "queue:work", "redis", "--tries=3", "--max-time=3600"]
+
+  migrate:
+    env_file: [app.env]
+    image: ${NEW_IMAGE:-none}
+    profiles: [tools]
+    environment:
+      # ALTER TABLE чекає на блокування не довше ніж 3 с, щоб не зупинити чергу запитів
+      PGOPTIONS: "-c lock_timeout=3s"
+    command: ["php", "artisan", "migrate", "--force"]
+
+  postgres:
+    image: postgres:17-alpine
+    env_file: [db.env]
+    volumes: ["pgdata:/var/lib/postgresql/data"]
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+
+volumes:
+  pgdata:
